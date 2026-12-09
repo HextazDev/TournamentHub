@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Clock, Loader2, Plus, Shield, Trash2, Trophy, UserMinus, UserPlus, XCircle } from "lucide-react";
 import { WEB_TEAM_MEMBERS_MAX, type ParticipationMode } from "@hub/shared";
@@ -26,14 +26,23 @@ export interface CaptainMatch {
 }
 
 interface MemberDraft {
+  id: string;
   ingame_name: string;
   friend_code: string;
 }
 
-function buildInitialTeammates(participationMode: ParticipationMode, teamSize: number | null): MemberDraft[] {
+function buildInitialTeammates(
+  participationMode: ParticipationMode,
+  teamSize: number | null,
+  prefix: string,
+): MemberDraft[] {
   if (participationMode === "FFA") return [];
   const requiredTeammates = typeof teamSize === "number" && teamSize > 1 ? Math.min(teamSize - 1, WEB_TEAM_MEMBERS_MAX) : 0;
-  return Array.from({ length: requiredTeammates }, () => ({ ingame_name: "", friend_code: "" }));
+  return Array.from({ length: requiredTeammates }, (_, idx) => ({
+    id: `${prefix}-${idx}`,
+    ingame_name: "",
+    friend_code: "",
+  }));
 }
 
 export function WebPlayerActions({
@@ -61,10 +70,11 @@ export function WebPlayerActions({
   const { toast } = useToast();
   const router = useRouter();
 
+  const nextMemberId = useRef(0);
   const [teamName, setTeamName] = useState("");
   const [captainIngameName, setCaptainIngameName] = useState("");
   const [captainFriendCode, setCaptainFriendCode] = useState("");
-  const [members, setMembers] = useState<MemberDraft[]>(() => buildInitialTeammates(participationMode, teamSize));
+  const [members, setMembers] = useState<MemberDraft[]>(() => buildInitialTeammates(participationMode, teamSize, "init"));
   const [team1Score, setTeam1Score] = useState(0);
   const [team2Score, setTeam2Score] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -78,16 +88,18 @@ export function WebPlayerActions({
 
   const isTeamMode = participationMode !== "FFA";
 
-  const updateMember = (index: number, field: keyof MemberDraft, value: string) => {
-    setMembers((prev) => prev.map((member, i) => (i === index ? { ...member, [field]: value } : member)));
+  const updateMember = (id: string, field: "ingame_name" | "friend_code", value: string) => {
+    setMembers((prev) => prev.map((member) => (member.id === id ? { ...member, [field]: value } : member)));
   };
 
   const addMemberRow = () => {
-    setMembers((prev) => (prev.length < WEB_TEAM_MEMBERS_MAX ? [...prev, { ingame_name: "", friend_code: "" }] : prev));
+    nextMemberId.current += 1;
+    const id = `added-${nextMemberId.current}`;
+    setMembers((prev) => (prev.length < WEB_TEAM_MEMBERS_MAX ? [...prev, { id, ingame_name: "", friend_code: "" }] : prev));
   };
 
-  const removeMemberRow = (index: number) => {
-    setMembers((prev) => prev.filter((_, i) => i !== index));
+  const removeMemberRow = (id: string) => {
+    setMembers((prev) => prev.filter((member) => member.id !== id));
   };
 
   const handleRegister = async (e: React.FormEvent) => {
@@ -117,7 +129,8 @@ export function WebPlayerActions({
       setTeamName("");
       setCaptainIngameName("");
       setCaptainFriendCode("");
-      setMembers(buildInitialTeammates(participationMode, teamSize));
+      nextMemberId.current += 1;
+      setMembers(buildInitialTeammates(participationMode, teamSize, `reset-${nextMemberId.current}`));
       router.refresh();
     } catch (err: unknown) {
       toast.error(t("feedback.genericError", { message: getErrorMessage(err) ?? t("common.unknown") }));
@@ -284,14 +297,14 @@ export function WebPlayerActions({
                   {members.length > 0 && (
                     <div className="space-y-2">
                       {members.map((member, index) => (
-                        <div key={index} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-center">
+                        <div key={member.id} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-center">
                           <input
                             type="text"
                             required
                             minLength={1}
                             maxLength={50}
                             value={member.ingame_name}
-                            onChange={(e) => updateMember(index, "ingame_name", e.target.value)}
+                            onChange={(e) => updateMember(member.id, "ingame_name", e.target.value)}
                             placeholder={t("playerActions.teammateIngameNamePlaceholder", { number: index + 2 })}
                             className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
                           />
@@ -302,13 +315,13 @@ export function WebPlayerActions({
                             title={t("playerActions.teammateFriendCodePlaceholder")}
                             maxLength={17}
                             value={member.friend_code}
-                            onChange={(e) => updateMember(index, "friend_code", e.target.value)}
+                            onChange={(e) => updateMember(member.id, "friend_code", e.target.value)}
                             placeholder={t("playerActions.teammateFriendCodePlaceholder")}
                             className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
                           />
                           <button
                             type="button"
-                            onClick={() => removeMemberRow(index)}
+                            onClick={() => removeMemberRow(member.id)}
                             title={t("playerActions.removeTeammateTitle")}
                             className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-red-500/20 hover:border-red-500/40 hover:text-red-300 p-2 text-slate-400 transition-colors"
                           >
