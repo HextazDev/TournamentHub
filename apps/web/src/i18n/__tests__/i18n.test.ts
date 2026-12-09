@@ -20,10 +20,10 @@ describe("Internationalization (i18n) Module", () => {
 
   it("should interpolate parameters into translation string", () => {
     const frResult = t("fr", "tournaments.teamsCount", { count: 8 });
-    expect(frResult).toBe("8 Équipes (4 joueurs)");
+    expect(frResult).toBe("8 Équipes");
 
     const enResult = t("en", "tournaments.teamsCount", { count: 8 });
-    expect(enResult).toBe("8 Teams (4 players)");
+    expect(enResult).toBe("8 Teams");
   });
 
   it("should correctly translate navigation keys for French and English", () => {

@@ -6,8 +6,8 @@ import { SchedulerService } from "../services/SchedulerService";
 import { getAuthenticatedGuildId, resolveOrganization, verifyTournamentOrganization } from "../utils/tenant";
 import {
   canPerform,
+  CreateTournamentSchema,
   LaunchTournamentSchema,
-  LocaleSchema,
   mergeTournamentDiscordConfig,
   readTournamentDiscordConfig,
   UpdateTournamentSettingsSchema,
@@ -20,8 +20,6 @@ import { refreshGuildAccess } from "../services/AccessRefreshService";
 import { ChannelAccessService } from "../services/ChannelAccessService";
 import { IntegrationBus, type IntegrationEventName } from "../services/IntegrationBus";
 import { logger } from "../utils/logger";
-
-const OptionalLocaleSchema = LocaleSchema.optional();
 
 /** Notifie les intégrations de l'organisation authentifiée, une fois la mutation métier enregistrée. */
 async function emitForTenant(
@@ -48,15 +46,13 @@ function roleChanged(requested: unknown, current: string | null): boolean {
 // POST /api/tournaments — Create a new tournament (defaults to DRAFT)
 tournamentRouter.post("/", requireServerLevel, async (req, res) => {
   try {
-    const {
-      guild_id, organization_id, organizationId, name, description, start_at,
-      checkin_start_at, checkin_end_at,
-      discord_registration_channel_id, discord_announcement_channel_id,
-      discord_checkin_channel_id, discord_captain_role_id, discord_to_role_id,
-      guildId,
-    } = req.body;
-
-    const effectiveTenantId = organization_id || organizationId || guild_id || guildId;
+    const rawBody = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const effectiveTenantId =
+      (typeof rawBody.organization_id === "string" && rawBody.organization_id) ||
+      (typeof rawBody.organizationId === "string" && rawBody.organizationId) ||
+      (typeof rawBody.guild_id === "string" && rawBody.guild_id) ||
+      (typeof rawBody.guildId === "string" && rawBody.guildId) ||
+      undefined;
     const authTenantId = getAuthenticatedGuildId(req);
 
     if (!authTenantId || (effectiveTenantId && effectiveTenantId !== authTenantId)) {
@@ -64,14 +60,37 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
     }
 
     const targetTenantId = effectiveTenantId || authTenantId;
-    if (!targetTenantId || !name) {
+    if (!targetTenantId) {
       return res.status(400).json({ error: "organization_id and name are required" });
     }
 
-    const requestedLanguage = OptionalLocaleSchema.safeParse(req.body.language);
-    if (!requestedLanguage.success) {
-      return res.status(400).json({ error: "language must be 'fr' or 'en'" });
+    const parsed = CreateTournamentSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const field = issue?.path.join(".");
+      const message = issue?.message ?? "Invalid tournament payload";
+      return res.status(400).json({ error: field ? `${field}: ${message}` : message });
     }
+
+    const {
+      name,
+      description,
+      game_type,
+      participation_mode,
+      team_size,
+      platform,
+      match_format_summary,
+      language,
+      checkin_mode,
+      start_at,
+      checkin_start_at,
+      checkin_end_at,
+      discord_registration_channel_id,
+      discord_announcement_channel_id,
+      discord_checkin_channel_id,
+      discord_captain_role_id,
+      discord_to_role_id,
+    } = parsed.data;
 
     const org = await resolveOrganization(targetTenantId);
     if (!org) {
@@ -104,13 +123,18 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
       organization_id: org.id,
       name,
       description: description || null,
-      game_type: req.body.game_type || "GENERIC",
+      game_type,
+      participation_mode,
+      team_size,
+      platform,
+      match_format_summary,
       status: "DRAFT",
+      checkin_mode,
       start_at: start_at || null,
       checkin_start_at: checkin_start_at || null,
       checkin_end_at: checkin_end_at || null,
       discord_config: initialDiscordConfig,
-      language: requestedLanguage.data ?? org.language ?? "fr",
+      language: language ?? org.language ?? "fr",
     };
 
     const { data: created, error } = await supabase
@@ -149,6 +173,7 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
     }
 
     const {
+      game_type, participation_mode, team_size, platform, match_format_summary,
       start_at, checkin_start_at, checkin_end_at, checkin_mode,
       discord_registration_channel_id, discord_announcement_channel_id,
       discord_checkin_channel_id, discord_captain_role_id, discord_to_role_id,
@@ -256,8 +281,28 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
     }
     const nextDiscordConfig = mergeTournamentDiscordConfig(currentTournament.discord_config, discordPatch);
 
+    const nextParticipationMode =
+      participation_mode ?? (currentTournament.participation_mode === "FFA" ? "FFA" : "TEAM");
+    const nextTeamSize =
+      nextParticipationMode === "FFA"
+        ? null
+        : team_size !== undefined
+          ? team_size
+          : (currentTournament.team_size ?? null);
+    const nextGameType = game_type !== undefined ? game_type : (currentTournament.game_type ?? "GENERIC");
+    const nextPlatform = platform !== undefined ? platform : (currentTournament.platform ?? "CROSSPLAY");
+    const nextMatchFormatSummary =
+      match_format_summary !== undefined
+        ? match_format_summary
+        : (currentTournament.match_format_summary ?? null);
+
     const payload: Record<string, unknown> = {
       status: newStatus,
+      game_type: nextGameType,
+      participation_mode: nextParticipationMode,
+      team_size: nextTeamSize,
+      platform: nextPlatform,
+      match_format_summary: nextMatchFormatSummary,
       checkin_mode: resolvedCheckinMode,
       start_at: nextStartAt,
       checkin_start_at: nextCheckinStartAt,

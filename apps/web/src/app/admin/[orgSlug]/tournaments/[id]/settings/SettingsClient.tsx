@@ -5,13 +5,26 @@ import { botApiFetch } from '@/utils/api';
 import { CheckinTimeManager } from "./CheckinTimeManager";
 
 import dayjs from "dayjs";
-import { Save, CalendarDays, RefreshCw, MessageSquare, Shield, AlertTriangle } from "lucide-react";
+import { Save, CalendarDays, RefreshCw, MessageSquare, Shield, AlertTriangle, Gamepad2 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
 import { discordListQuery } from "@/lib/accessRules";
-import { isDiscordSnowflake, readTournamentDiscordConfig, type Tournament } from "@hub/shared";
+import { formatGameType, formatPlatform, isKnownGameType } from "@/lib/gameType";
+import {
+  GAME_TYPE_MAX_LENGTH,
+  isDiscordSnowflake,
+  KNOWN_GAME_TYPES,
+  MATCH_FORMAT_SUMMARY_MAX_LENGTH,
+  readTournamentDiscordConfig,
+  TEAM_SIZE_MAX,
+  TEAM_SIZE_MIN,
+  TOURNAMENT_PLATFORMS,
+  type Tournament,
+} from "@hub/shared";
+
+const CUSTOM_GAME_OPTION = "__CUSTOM__";
 
 interface DiscordOption {
   id: string;
@@ -39,7 +52,7 @@ export function SettingsClient({
   initialRoles = [],
 }: SettingsClientProps) {
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState<{type: 'success' | 'error', text: string} | null>(null);
 
@@ -92,9 +105,20 @@ export function SettingsClient({
   }, [guildId, discordGuildId, discordEnabled, tournament.id, t]);
 
   const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+  const initialIsKnownGame = isKnownGameType(tournament.game_type);
+  const initialGamePreset = initialIsKnownGame
+    ? (tournament.game_type?.trim().toUpperCase() || "GENERIC")
+    : CUSTOM_GAME_OPTION;
+  const initialCustomGame = initialIsKnownGame ? "" : (tournament.game_type ?? "");
 
   const { register, handleSubmit, watch } = useForm({
     defaultValues: {
+      game_preset: initialGamePreset,
+      custom_game_type: initialCustomGame,
+      participation_mode: tournament.participation_mode === "FFA" ? "FFA" : "TEAM",
+      team_size: typeof tournament.team_size === "number" ? String(tournament.team_size) : "",
+      platform: tournament.platform || "CROSSPLAY",
+      match_format_summary: tournament.match_format_summary || "",
       checkin_mode: tournament.checkin_mode || "ENABLED",
       start_at: tournament.start_at ? dayjs(tournament.start_at).format('YYYY-MM-DDTHH:mm') : "",
       checkin_start_at: tournament.checkin_start_at ? dayjs(tournament.checkin_start_at).format('YYYY-MM-DDTHH:mm') : "",
@@ -110,8 +134,16 @@ export function SettingsClient({
 
   const checkinMode = watch("checkin_mode");
   const isCheckinDisabled = checkinMode === "DISABLED";
+  const selectedGamePreset = watch("game_preset");
+  const selectedParticipationMode = watch("participation_mode");
 
   const onSubmit = async (data: {
+    game_preset: string;
+    custom_game_type: string;
+    participation_mode: string;
+    team_size: string;
+    platform: string;
+    match_format_summary: string;
     checkin_mode: string;
     start_at: string;
     checkin_start_at: string;
@@ -123,8 +155,38 @@ export function SettingsClient({
     discord_to_role_id: string;
     language: string;
   }) => {
-    setIsSaving(true);
     setMessage(null);
+
+    const resolvedGameType =
+      data.game_preset === CUSTOM_GAME_OPTION ? data.custom_game_type.trim() : data.game_preset;
+    if (data.game_preset === CUSTOM_GAME_OPTION) {
+      if (resolvedGameType.length === 0) {
+        setMessage({ type: "error", text: t("adminTournaments.customGameRequired") });
+        return;
+      }
+      if (resolvedGameType.length > GAME_TYPE_MAX_LENGTH) {
+        setMessage({ type: "error", text: t("adminTournaments.customGameTooLong") });
+        return;
+      }
+    }
+
+    let resolvedTeamSize: number | null = null;
+    if (data.participation_mode === "TEAM" && data.team_size.trim().length > 0) {
+      const parsedSize = Number(data.team_size.trim());
+      if (!Number.isInteger(parsedSize) || parsedSize < TEAM_SIZE_MIN || parsedSize > TEAM_SIZE_MAX) {
+        setMessage({ type: "error", text: t("adminTournaments.teamSizeInvalid") });
+        return;
+      }
+      resolvedTeamSize = parsedSize;
+    }
+
+    const trimmedFormatSummary = data.match_format_summary.trim();
+    if (trimmedFormatSummary.length > MATCH_FORMAT_SUMMARY_MAX_LENGTH) {
+      setMessage({ type: "error", text: t("adminTournaments.matchFormatTooLong") });
+      return;
+    }
+
+    setIsSaving(true);
 
     try {
       const res = await botApiFetch(`/api/tournaments/${tournament.id}/settings`, {
@@ -132,6 +194,11 @@ export function SettingsClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           guildId,
+          game_type: resolvedGameType,
+          participation_mode: data.participation_mode === "FFA" ? "FFA" : "TEAM",
+          team_size: data.participation_mode === "FFA" ? null : resolvedTeamSize,
+          platform: data.platform,
+          match_format_summary: trimmedFormatSummary.length > 0 ? trimmedFormatSummary : null,
           checkin_mode: data.checkin_mode,
           start_at: data.start_at ? new Date(data.start_at).toISOString() : null,
           checkin_start_at: isCheckinDisabled || !data.checkin_start_at ? null : new Date(data.checkin_start_at).toISOString(),
@@ -187,6 +254,118 @@ export function SettingsClient({
       <CheckinTimeManager tournament={{ ...tournament, checkin_mode: checkinMode }} guildId={guildId} />
 
       <form onSubmit={handleSubmit(onSubmit)} className="bg-slate-800 rounded-xl p-8 border border-slate-700 space-y-6 shadow-xl">
+        <div className="space-y-4 pb-6 border-b border-slate-700/80">
+          <div>
+            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <Gamepad2 className="w-5 h-5 text-blue-400" />
+              {t("adminSettingsPage.competitiveSection")}
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">{t("adminSettingsPage.competitiveSectionDesc")}</p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-2">
+              <label htmlFor="settings-game" className="block text-sm font-semibold text-slate-300">
+                {t("adminTournaments.gameLabel")}
+              </label>
+              <select
+                id="settings-game"
+                {...register("game_preset")}
+                className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+              >
+                {KNOWN_GAME_TYPES.map((code) => (
+                  <option key={code} value={code}>
+                    {formatGameType(code, locale)}
+                  </option>
+                ))}
+                <option value={CUSTOM_GAME_OPTION}>{t("adminTournaments.customGameOption")}</option>
+              </select>
+            </div>
+
+            <div className="space-y-2">
+              <label htmlFor="settings-platform" className="block text-sm font-semibold text-slate-300">
+                {t("adminTournaments.platformLabel")}
+              </label>
+              <select
+                id="settings-platform"
+                {...register("platform")}
+                className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+              >
+                {TOURNAMENT_PLATFORMS.map((plat) => (
+                  <option key={plat} value={plat}>
+                    {formatPlatform(plat, locale)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {selectedGamePreset === CUSTOM_GAME_OPTION && (
+            <div className="space-y-2">
+              <label htmlFor="settings-custom-game" className="block text-sm font-semibold text-slate-300">
+                {t("adminTournaments.customGameOption")}
+              </label>
+              <input
+                id="settings-custom-game"
+                type="text"
+                maxLength={GAME_TYPE_MAX_LENGTH}
+                {...register("custom_game_type")}
+                placeholder={t("adminTournaments.customGamePlaceholder")}
+                className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-2">
+              <label htmlFor="settings-participation-mode" className="block text-sm font-semibold text-slate-300">
+                {t("adminTournaments.participationModeLabel")}
+              </label>
+              <select
+                id="settings-participation-mode"
+                {...register("participation_mode")}
+                className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+              >
+                <option value="TEAM">{t("adminTournaments.participationModeTeam")}</option>
+                <option value="FFA">{t("adminTournaments.participationModeFfa")}</option>
+              </select>
+            </div>
+
+            {selectedParticipationMode === "TEAM" && (
+              <div className="space-y-2">
+                <label htmlFor="settings-team-size" className="block text-sm font-semibold text-slate-300">
+                  {t("adminTournaments.teamSizeLabel")}
+                </label>
+                <input
+                  id="settings-team-size"
+                  type="number"
+                  min={TEAM_SIZE_MIN}
+                  max={TEAM_SIZE_MAX}
+                  step={1}
+                  {...register("team_size")}
+                  placeholder={t("adminTournaments.teamSizePlaceholder")}
+                  className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+                />
+                <p className="text-xs text-slate-400">{t("adminTournaments.teamSizeHelp")}</p>
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor="settings-match-format" className="block text-sm font-semibold text-slate-300">
+              {t("adminTournaments.matchFormatLabel")}
+            </label>
+            <input
+              id="settings-match-format"
+              type="text"
+              maxLength={MATCH_FORMAT_SUMMARY_MAX_LENGTH}
+              {...register("match_format_summary")}
+              placeholder={t("adminTournaments.matchFormatPlaceholder")}
+              className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
+            />
+          </div>
+        </div>
+
         <h2 className="text-xl font-bold text-white mb-4">{t("adminSettingsPage.datesSection")}</h2>
 
         <div className="space-y-6">

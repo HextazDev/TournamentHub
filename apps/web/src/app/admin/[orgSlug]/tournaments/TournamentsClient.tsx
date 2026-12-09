@@ -1,24 +1,27 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Trophy, AlertTriangle, Loader2, Trash2, Settings } from "lucide-react";
+import { Plus, Trophy, AlertTriangle, Loader2, Trash2, Settings, Gamepad2, Monitor, Users } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import * as z from "zod";
 import { botApiFetch } from '@/utils/api';
 import { useToast } from "@/context/ToastContext";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
-import type { Tournament } from "@hub/shared";
+import { formatGameType, formatPlatform, formatTeamSizeBadge } from "@/lib/gameType";
+import {
+  GAME_TYPE_MAX_LENGTH,
+  KNOWN_GAME_TYPES,
+  MATCH_FORMAT_SUMMARY_MAX_LENGTH,
+  TEAM_SIZE_MAX,
+  TEAM_SIZE_MIN,
+  TOURNAMENT_PLATFORMS,
+  type ParticipationMode,
+  type Tournament,
+  type TournamentPlatform,
+} from "@hub/shared";
 
-const formSchema = z.object({
-  name: z.string().min(3, "Le nom doit contenir au moins 3 caractères"),
-  description: z.string().optional(),
-});
-
-type FormValues = z.infer<typeof formSchema>;
+const CUSTOM_GAME_OPTION = "__CUSTOM__";
 
 interface TournamentsClientProps {
   guildId: string;
@@ -38,9 +41,27 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
   const [tournamentToDelete, setTournamentToDelete] = useState<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const { register, handleSubmit, formState: { errors }, reset } = useForm<FormValues>({
-    resolver: zodResolver(formSchema),
-  });
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [gamePreset, setGamePreset] = useState<string>("GENERIC");
+  const [customGame, setCustomGame] = useState("");
+  const [participationMode, setParticipationMode] = useState<ParticipationMode>("TEAM");
+  const [teamSizeInput, setTeamSizeInput] = useState("");
+  const [platform, setPlatform] = useState<TournamentPlatform>("CROSSPLAY");
+  const [matchFormatSummary, setMatchFormatSummary] = useState("");
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+
+  const resetForm = () => {
+    setName("");
+    setDescription("");
+    setGamePreset("GENERIC");
+    setCustomGame("");
+    setParticipationMode("TEAM");
+    setTeamSizeInput("");
+    setPlatform("CROSSPLAY");
+    setMatchFormatSummary("");
+    setFormErrors({});
+  };
 
   const handleDelete = async () => {
     if (!tournamentToDelete) return;
@@ -66,17 +87,56 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
     }
   };
 
-  const onSubmit = async (data: FormValues) => {
-    setCreating(true);
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextErrors: Record<string, string> = {};
 
+    const trimmedName = name.trim();
+    if (trimmedName.length < 3) {
+      nextErrors.name = t("adminTournaments.nameMinError");
+    }
+
+    const resolvedGameType = gamePreset === CUSTOM_GAME_OPTION ? customGame.trim() : gamePreset;
+    if (gamePreset === CUSTOM_GAME_OPTION) {
+      if (resolvedGameType.length === 0) {
+        nextErrors.customGame = t("adminTournaments.customGameRequired");
+      } else if (resolvedGameType.length > GAME_TYPE_MAX_LENGTH) {
+        nextErrors.customGame = t("adminTournaments.customGameTooLong");
+      }
+    }
+
+    let resolvedTeamSize: number | null = null;
+    if (participationMode === "TEAM" && teamSizeInput.trim().length > 0) {
+      const parsedSize = Number(teamSizeInput.trim());
+      if (!Number.isInteger(parsedSize) || parsedSize < TEAM_SIZE_MIN || parsedSize > TEAM_SIZE_MAX) {
+        nextErrors.teamSize = t("adminTournaments.teamSizeInvalid");
+      } else {
+        resolvedTeamSize = parsedSize;
+      }
+    }
+
+    const trimmedSummary = matchFormatSummary.trim();
+    if (trimmedSummary.length > MATCH_FORMAT_SUMMARY_MAX_LENGTH) {
+      nextErrors.matchFormatSummary = t("adminTournaments.matchFormatTooLong");
+    }
+
+    setFormErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    setCreating(true);
     try {
       const res = await botApiFetch('/api/tournaments', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          guildId: guildId,
-          name: data.name,
-          description: data.description || null,
+          guildId,
+          name: trimmedName,
+          description: description.trim() || null,
+          game_type: resolvedGameType,
+          participation_mode: participationMode,
+          team_size: participationMode === "FFA" ? null : resolvedTeamSize,
+          platform,
+          match_format_summary: trimmedSummary.length > 0 ? trimmedSummary : null,
         }),
       });
 
@@ -87,10 +147,9 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
       const created = await res.json();
 
       setShowCreateModal(false);
-      reset();
+      resetForm();
       toast.success(t("adminTournaments.createdSuccess"));
       router.push(`/admin/${guildId}/tournaments/${created.id}`);
-
     } catch (err: unknown) {
       console.error(err);
       toast.error(t("feedback.createTournamentFailed", { message: getErrorMessage(err) ?? t("common.unknown") }));
@@ -119,48 +178,67 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
 
       {tournaments.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {tournaments.map((tournament) => (
-            <div key={tournament.id} className="bg-slate-900 border border-slate-700/50 rounded-2xl overflow-hidden shadow-xl flex flex-col justify-between">
-              <div className="bg-slate-800 p-6 border-b border-slate-700">
-                <div className="flex justify-between items-start mb-4">
-                  <div className="flex flex-col items-start gap-2">
-                    <span className={`text-xs font-bold px-2 py-1 rounded ${
-                      tournament.status === 'ACTIVE' || tournament.status === 'REGISTRATION' ? 'bg-green-500/20 text-green-400' :
-                      tournament.status === 'COMPLETED' ? 'bg-blue-500/20 text-blue-400' :
-                      tournament.status === 'ARCHIVED' ? 'bg-slate-500/20 text-slate-400' : 'bg-yellow-500/20 text-yellow-400'
-                    }`}>
-                      {tournament.status}
-                    </span>
-                    <h2 className="text-2xl font-bold text-white leading-tight">{tournament.name}</h2>
+          {tournaments.map((tournament) => {
+            const sizeBadge = formatTeamSizeBadge(tournament.participation_mode, tournament.team_size, locale);
+            return (
+              <div key={tournament.id} className="bg-slate-900 border border-slate-700/50 rounded-2xl overflow-hidden shadow-xl flex flex-col justify-between">
+                <div className="bg-slate-800 p-6 border-b border-slate-700">
+                  <div className="flex justify-between items-start mb-4">
+                    <div className="flex flex-col items-start gap-2">
+                      <span className={`text-xs font-bold px-2 py-1 rounded ${
+                        tournament.status === 'ACTIVE' || tournament.status === 'REGISTRATION' ? 'bg-green-500/20 text-green-400' :
+                        tournament.status === 'COMPLETED' ? 'bg-blue-500/20 text-blue-400' :
+                        tournament.status === 'ARCHIVED' ? 'bg-slate-500/20 text-slate-400' : 'bg-yellow-500/20 text-yellow-400'
+                      }`}>
+                        {tournament.status}
+                      </span>
+                      <h2 className="text-2xl font-bold text-white leading-tight">{tournament.name}</h2>
+                    </div>
+                    {canDelete && (
+                      <button
+                        onClick={() => setTournamentToDelete({ id: tournament.id, name: tournament.name })}
+                        title={t("adminTournaments.deleteTitle")}
+                        className="p-2 ml-4 bg-slate-700/50 hover:bg-red-500/20 text-slate-400 hover:text-red-400 rounded-lg transition-colors shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-5 h-5" />
+                      </button>
+                    )}
                   </div>
-                  {canDelete && (
-                    <button
-                      onClick={() => setTournamentToDelete({ id: tournament.id, name: tournament.name })}
-                      title={t("adminTournaments.deleteTitle")}
-                      className="p-2 ml-4 bg-slate-700/50 hover:bg-red-500/20 text-slate-400 hover:text-red-400 rounded-lg transition-colors shrink-0 cursor-pointer"
-                    >
-                      <Trash2 className="w-5 h-5" />
-                    </button>
+                  <div className="flex flex-wrap gap-2 mb-3 text-xs">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/20">
+                      <Gamepad2 className="w-3.5 h-3.5" />
+                      {formatGameType(tournament.game_type, locale)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-700/70 text-slate-300">
+                      <Monitor className="w-3.5 h-3.5" />
+                      {formatPlatform(tournament.platform, locale)}
+                    </span>
+                    {sizeBadge && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/20">
+                        <Users className="w-3.5 h-3.5" />
+                        {sizeBadge}
+                      </span>
+                    )}
+                  </div>
+                  {tournament.description && (
+                    <p className="text-slate-400 mb-4 line-clamp-2">{tournament.description}</p>
                   )}
+                  <div className="flex flex-wrap gap-4 text-sm text-slate-500">
+                    <span>ID: {tournament.id.split('-')[0]}...</span>
+                    <span>📅 {tournament.start_at ? new Date(tournament.start_at).toLocaleDateString(locale === "en" ? "en-US" : "fr-FR") : t("adminTournaments.draft")}</span>
+                  </div>
                 </div>
-                {tournament.description && (
-                  <p className="text-slate-400 mb-4 line-clamp-2">{tournament.description}</p>
-                )}
-                <div className="flex flex-wrap gap-4 text-sm text-slate-500">
-                  <span>ID: {tournament.id.split('-')[0]}...</span>
-                  <span>📅 {tournament.start_at ? new Date(tournament.start_at).toLocaleDateString(locale === "en" ? "en-US" : "fr-FR") : t("adminTournaments.draft")}</span>
+                <div className="p-4 bg-slate-900/50">
+                  <button
+                    onClick={() => router.push(`/admin/${guildId}/tournaments/${tournament.id}`)}
+                    className="w-full bg-slate-700 hover:bg-slate-600 text-white px-6 py-3 rounded-xl font-bold transition-colors flex justify-center items-center gap-2"
+                  >
+                    <Settings className="w-5 h-5" /> {t("adminTournaments.controlRoom")}
+                  </button>
                 </div>
               </div>
-              <div className="p-4 bg-slate-900/50">
-                <button
-                  onClick={() => router.push(`/admin/${guildId}/tournaments/${tournament.id}`)}
-                  className="w-full bg-slate-700 hover:bg-slate-600 text-white px-6 py-3 rounded-xl font-bold transition-colors flex justify-center items-center gap-2"
-                >
-                  <Settings className="w-5 h-5" /> {t("adminTournaments.controlRoom")}
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="bg-slate-800/30 border border-slate-700/50 border-dashed rounded-2xl p-12 text-center">
@@ -183,29 +261,162 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
 
       {canCreate && showCreateModal && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50 animate-in fade-in">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
-            <div className="p-6 border-b border-slate-800 flex justify-between items-center">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-6 border-b border-slate-800 flex justify-between items-center sticky top-0 bg-slate-900 z-10">
               <h2 className="text-xl font-bold text-white">{t("adminTournaments.newEditionModal")}</h2>
-              <button onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-white">✕</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreateModal(false);
+                  resetForm();
+                }}
+                className="text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
             </div>
 
-            <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
+            <form onSubmit={onSubmit} className="p-6 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-slate-300 mb-1">{t("adminTournaments.tournamentNameLabel")} <span className="text-red-500">*</span></label>
+                <label htmlFor="create-tournament-name" className="block text-sm font-medium text-slate-300 mb-1">
+                  {t("adminTournaments.tournamentNameLabel")} <span className="text-red-500">*</span>
+                </label>
                 <input
+                  id="create-tournament-name"
                   type="text"
-                  {...register("name")}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
                   placeholder={t("adminTournaments.namePlaceholder")}
                 />
-                {errors.name && <p className="text-red-400 text-xs mt-1">{errors.name.message}</p>}
+                {formErrors.name && <p className="text-red-400 text-xs mt-1">{formErrors.name}</p>}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="create-tournament-game" className="block text-sm font-medium text-slate-300 mb-1">
+                    {t("adminTournaments.gameLabel")}
+                  </label>
+                  <select
+                    id="create-tournament-game"
+                    value={gamePreset}
+                    onChange={(e) => setGamePreset(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-blue-500"
+                  >
+                    {KNOWN_GAME_TYPES.map((code) => (
+                      <option key={code} value={code}>
+                        {formatGameType(code, locale)}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_GAME_OPTION}>{t("adminTournaments.customGameOption")}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="create-tournament-platform" className="block text-sm font-medium text-slate-300 mb-1">
+                    {t("adminTournaments.platformLabel")}
+                  </label>
+                  <select
+                    id="create-tournament-platform"
+                    value={platform}
+                    onChange={(e) => setPlatform(e.target.value as TournamentPlatform)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-blue-500"
+                  >
+                    {TOURNAMENT_PLATFORMS.map((plat) => (
+                      <option key={plat} value={plat}>
+                        {formatPlatform(plat, locale)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {gamePreset === CUSTOM_GAME_OPTION && (
+                <div>
+                  <label htmlFor="create-tournament-custom-game" className="block text-sm font-medium text-slate-300 mb-1">
+                    {t("adminTournaments.customGameOption")} <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    id="create-tournament-custom-game"
+                    type="text"
+                    maxLength={GAME_TYPE_MAX_LENGTH}
+                    value={customGame}
+                    onChange={(e) => setCustomGame(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
+                    placeholder={t("adminTournaments.customGamePlaceholder")}
+                  />
+                  {formErrors.customGame && <p className="text-red-400 text-xs mt-1">{formErrors.customGame}</p>}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="create-tournament-mode" className="block text-sm font-medium text-slate-300 mb-1">
+                    {t("adminTournaments.participationModeLabel")}
+                  </label>
+                  <select
+                    id="create-tournament-mode"
+                    value={participationMode}
+                    onChange={(e) => setParticipationMode(e.target.value as ParticipationMode)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-blue-500"
+                  >
+                    <option value="TEAM">{t("adminTournaments.participationModeTeam")}</option>
+                    <option value="FFA">{t("adminTournaments.participationModeFfa")}</option>
+                  </select>
+                </div>
+
+                {participationMode === "TEAM" && (
+                  <div>
+                    <label htmlFor="create-tournament-team-size" className="block text-sm font-medium text-slate-300 mb-1">
+                      {t("adminTournaments.teamSizeLabel")}
+                    </label>
+                    <input
+                      id="create-tournament-team-size"
+                      type="number"
+                      min={TEAM_SIZE_MIN}
+                      max={TEAM_SIZE_MAX}
+                      step={1}
+                      value={teamSizeInput}
+                      onChange={(e) => setTeamSizeInput(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
+                      placeholder={t("adminTournaments.teamSizePlaceholder")}
+                    />
+                    {formErrors.teamSize && <p className="text-red-400 text-xs mt-1">{formErrors.teamSize}</p>}
+                  </div>
+                )}
+              </div>
+
+              {participationMode === "TEAM" && (
+                <p className="text-xs text-slate-400 -mt-2">{t("adminTournaments.teamSizeHelp")}</p>
+              )}
+
+              <div>
+                <label htmlFor="create-tournament-format-summary" className="block text-sm font-medium text-slate-300 mb-1">
+                  {t("adminTournaments.matchFormatLabel")}
+                </label>
+                <input
+                  id="create-tournament-format-summary"
+                  type="text"
+                  maxLength={MATCH_FORMAT_SUMMARY_MAX_LENGTH}
+                  value={matchFormatSummary}
+                  onChange={(e) => setMatchFormatSummary(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
+                  placeholder={t("adminTournaments.matchFormatPlaceholder")}
+                />
+                {formErrors.matchFormatSummary && (
+                  <p className="text-red-400 text-xs mt-1">{formErrors.matchFormatSummary}</p>
+                )}
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-slate-300 mb-1">{t("adminTournaments.descLabel")}</label>
+                <label htmlFor="create-tournament-desc" className="block text-sm font-medium text-slate-300 mb-1">
+                  {t("adminTournaments.descLabel")}
+                </label>
                 <textarea
-                  {...register("description")}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500 h-28 resize-none"
+                  id="create-tournament-desc"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500 h-24 resize-none"
                   placeholder={t("adminTournaments.descPlaceholder")}
                 />
               </div>
@@ -218,7 +429,10 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
               <div className="flex gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={() => {
+                    setShowCreateModal(false);
+                    resetForm();
+                  }}
                   className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2 rounded-xl font-medium transition-colors"
                 >
                   {t("common.cancel")}

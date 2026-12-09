@@ -2,7 +2,7 @@ export const dynamic = 'force-dynamic';
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getReadableTournament, getViewerSession } from "@/lib/viewer";
-import { formatGameType } from "@/lib/gameType";
+import { formatGameType, formatPlatform, formatTeamCount } from "@/lib/gameType";
 import { WebPlayerActions } from "@/components/WebPlayerActions";
 import { notFound } from "next/navigation";
 import { Calendar, Gamepad2, Monitor, Users } from "lucide-react";
@@ -248,7 +248,7 @@ export default async function PublicTournamentOverview({
             </div>
             <div>
               <p className="text-sm font-semibold text-slate-200">{formatGameType(tournament.game_type, locale)}</p>
-              <p className="text-xs text-slate-500 mt-1">{t(locale, "tournaments.platform")}</p>
+              <p className="text-xs text-slate-500 mt-1">{formatPlatform(tournament.platform, locale)}</p>
             </div>
           </div>
           
@@ -258,7 +258,9 @@ export default async function PublicTournamentOverview({
             </div>
             <div>
               <p className="text-sm font-semibold text-slate-200">{t(locale, "tournaments.size")}</p>
-              <p className="text-xs text-slate-500 mt-1">{t(locale, "tournaments.teamsCount", { count: totalTeams })}</p>
+              <p className="text-xs text-slate-500 mt-1">
+                {formatTeamCount(totalTeams, tournament.participation_mode, tournament.team_size, locale)}
+              </p>
             </div>
           </div>
 
@@ -268,7 +270,9 @@ export default async function PublicTournamentOverview({
             </div>
             <div>
               <p className="text-sm font-semibold text-slate-200">{t(locale, "tournaments.format")}</p>
-              <p className="text-xs text-slate-500 mt-1">{t(locale, "tournaments.online")}</p>
+              <p className="text-xs text-slate-500 mt-1">
+                {tournament.match_format_summary || t(locale, "tournaments.online")}
+              </p>
             </div>
           </div>
         </div>

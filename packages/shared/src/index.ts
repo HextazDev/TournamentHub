@@ -1,7 +1,74 @@
 import { z } from "zod";
 
-// Game Types Supported
-export type GameType = "GENERIC" | "SPLATOON_3" | "ROCKET_LEAGUE" | "SMASH_BROS" | string;
+// Game Types Supported (#20)
+export const KNOWN_GAME_TYPES = [
+  "GENERIC",
+  "ROCKET_LEAGUE",
+  "SPLATOON_3",
+  "VALORANT",
+  "SMASH_BROS",
+  "CS2",
+  "LEAGUE_OF_LEGENDS",
+  "OVERWATCH_2",
+  "STREET_FIGHTER_6",
+] as const;
+export type KnownGameType = (typeof KNOWN_GAME_TYPES)[number];
+export type GameType = KnownGameType | (string & {});
+
+export const GAME_TYPE_MAX_LENGTH = 50;
+export const MATCH_FORMAT_SUMMARY_MAX_LENGTH = 120;
+export const TEAM_SIZE_MIN = 1;
+export const TEAM_SIZE_MAX = 20;
+
+const CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
+
+// Mode de participation (tournaments.participation_mode) : TEAM (défaut) ou FFA (#20)
+export const ParticipationModeSchema = z.enum(["TEAM", "FFA"]);
+export type ParticipationMode = z.infer<typeof ParticipationModeSchema>;
+
+// Plateformes supportées (tournaments.platform) : CROSSPLAY par défaut (#20)
+export const TOURNAMENT_PLATFORMS = ["CROSSPLAY", "PC", "SWITCH", "PLAYSTATION", "XBOX"] as const;
+export const TournamentPlatformSchema = z.enum(TOURNAMENT_PLATFORMS);
+export type TournamentPlatform = z.infer<typeof TournamentPlatformSchema>;
+
+export const GameTypeSchema = z
+  .string()
+  .trim()
+  .min(1, "Le nom du jeu ne peut pas être vide")
+  .max(GAME_TYPE_MAX_LENGTH, `Le nom du jeu ne peut pas dépasser ${GAME_TYPE_MAX_LENGTH} caractères`)
+  .refine((value) => !CONTROL_CHAR_REGEX.test(value), "Le nom du jeu contient des caractères invalides");
+
+export const TeamSizeSchema = z
+  .number()
+  .int("La taille minimale d'équipe doit être un entier")
+  .min(TEAM_SIZE_MIN, `La taille minimale d'équipe doit être au moins ${TEAM_SIZE_MIN}`)
+  .max(TEAM_SIZE_MAX, `La taille minimale d'équipe ne peut pas dépasser ${TEAM_SIZE_MAX}`);
+
+export const MatchFormatSummarySchema = z
+  .string()
+  .trim()
+  .min(1, "Le résumé du format ne peut pas être vide")
+  .max(
+    MATCH_FORMAT_SUMMARY_MAX_LENGTH,
+    `Le résumé du format ne peut pas dépasser ${MATCH_FORMAT_SUMMARY_MAX_LENGTH} caractères`,
+  )
+  .refine((value) => !CONTROL_CHAR_REGEX.test(value), "Le résumé du format contient des caractères invalides");
+
+/**
+ * CHK-06 (#20) : Vérifie si le roster d'une équipe atteint le minimum requis pour le check-in.
+ * En mode FFA ou sans `team_size` défini, aucun minimum n'est imposé ; les remplaçants au-delà restent autorisés.
+ */
+export function checkRosterMinimum(
+  tournament: { participation_mode?: ParticipationMode | null; team_size?: number | null },
+  memberCount: number,
+): { ok: true } | { ok: false; required: number; current: number } {
+  if (tournament.participation_mode === "FFA") return { ok: true };
+  if (typeof tournament.team_size !== "number" || tournament.team_size < 1) return { ok: true };
+  if (memberCount < tournament.team_size) {
+    return { ok: false, required: tournament.team_size, current: memberCount };
+  }
+  return { ok: true };
+}
 
 // Tournament Status
 export type TournamentStatus = "DRAFT" | "REGISTRATION" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
@@ -188,6 +255,10 @@ export interface Tournament {
   is_public: boolean;
   status: TournamentStatus;
   game_type: GameType;
+  participation_mode?: ParticipationMode;
+  team_size?: number | null;
+  platform?: TournamentPlatform;
+  match_format_summary?: string | null;
   language: Locale;
   checkin_mode?: CheckinMode;
   start_at?: string | null;
@@ -588,17 +659,33 @@ export const CreateInviteSchema = z
 export const AcceptInviteSchema = z.object({ token: z.string().trim().min(32).max(128) });
 
 // Common Zod Schemas
-export const CreateTournamentSchema = z.object({
-  name: z.string().min(2, "Le nom du tournoi doit comporter au moins 2 caractères"),
-  organization_id: z.string().min(1).optional(),
-  description: z.string().optional().nullable(),
-  game_type: z.string().default("GENERIC"),
-  language: LocaleSchema.optional(),
-  checkin_mode: CheckinModeSchema.default("ENABLED"),
-  start_at: z.string().optional().nullable(),
-  checkin_start_at: z.string().optional().nullable(),
-  checkin_end_at: z.string().optional().nullable(),
-});
+export const CreateTournamentSchema = z
+  .object({
+    name: z.string().trim().min(2, "Le nom du tournoi doit comporter au moins 2 caractères").max(100),
+    organization_id: z.string().min(1).optional(),
+    description: z.string().optional().nullable(),
+    game_type: GameTypeSchema.default("GENERIC"),
+    participation_mode: ParticipationModeSchema.default("TEAM"),
+    team_size: TeamSizeSchema.nullable().optional(),
+    platform: TournamentPlatformSchema.default("CROSSPLAY"),
+    match_format_summary: MatchFormatSummarySchema.nullable().optional(),
+    language: LocaleSchema.optional(),
+    checkin_mode: CheckinModeSchema.default("ENABLED"),
+    start_at: z.string().optional().nullable(),
+    checkin_start_at: z.string().optional().nullable(),
+    checkin_end_at: z.string().optional().nullable(),
+    discord_registration_channel_id: NullableSnowflake.optional(),
+    discord_announcement_channel_id: NullableSnowflake.optional(),
+    discord_checkin_channel_id: NullableSnowflake.optional(),
+    discord_captain_role_id: NullableSnowflake.optional(),
+    discord_to_role_id: NullableSnowflake.optional(),
+  })
+  .transform((data) => ({
+    ...data,
+    team_size: data.participation_mode === "FFA" ? null : (data.team_size ?? null),
+    match_format_summary: data.match_format_summary ?? null,
+  }));
+export type CreateTournamentInput = z.infer<typeof CreateTournamentSchema>;
 
 const NullableDateInput = z
   .union([z.string(), z.null()])
@@ -606,6 +693,11 @@ const NullableDateInput = z
 
 /** Corps validé à la frontière de PUT /api/tournaments/:id/settings (AUD-DAT-01) : seuls les champs fournis sont modifiés. */
 export const UpdateTournamentSettingsSchema = z.object({
+  game_type: GameTypeSchema.optional(),
+  participation_mode: ParticipationModeSchema.optional(),
+  team_size: TeamSizeSchema.nullable().optional(),
+  platform: TournamentPlatformSchema.optional(),
+  match_format_summary: MatchFormatSummarySchema.nullable().optional(),
   checkin_mode: CheckinModeSchema.optional(),
   start_at: NullableDateInput.optional(),
   checkin_start_at: NullableDateInput.optional(),
@@ -617,6 +709,7 @@ export const UpdateTournamentSettingsSchema = z.object({
   discord_to_role_id: NullableSnowflake.optional(),
   language: LocaleSchema.optional(),
 });
+export const UpdateTournamentSchema = UpdateTournamentSettingsSchema;
 export type UpdateTournamentSettingsInput = z.infer<typeof UpdateTournamentSettingsSchema>;
 
 /** Code ami Nintendo Switch : même format que l'inscription Discord (RegistrationService), normalisé en majuscules. */

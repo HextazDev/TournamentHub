@@ -120,6 +120,7 @@ export const fr = {
     noTournament: "❌ Aucun tournoi n'est configuré pour ce serveur.",
     notCaptain: "❌ Vous n'êtes le capitaine d'aucune équipe inscrite, ou le tournoi n'est pas actif.",
     alreadyCheckedIn: "Vous êtes déjà validé ! (Équipe **{teamName}**)",
+    rosterTooSmall: "❌ Effectif incomplet pour le check-in : votre équipe compte **{current}** joueur(s) sur **{required}** minimum requis.",
     dbError: "❌ Une erreur base de données est survenue lors de votre Check-in. Veuillez contacter un TO.",
     success: "✅ Check-in validé pour l'équipe **{teamName}** ! Bonne chance.",
     presenceIncomplete: "⚠️ Votre check-in est bien validé, mais le bot n'a pas pu vous attribuer le rôle Capitaine ou le pseudo de votre équipe. Prévenez un TO.",
