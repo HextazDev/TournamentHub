@@ -184,7 +184,7 @@ sudo journalctl -u tournamenthub-staging-rollout.service -n 50 --no-pager
 
 When `SKIP_IF_UNCHANGED=1`, `deploy/rollout.sh` compares the pulled `:staging` digest(s) against the currently running container `.Image` digest(s) and exits immediately without restarting if unchanged and healthy. In `DEPLOY_PROFILE=full`, it also verifies that the `org.opencontainers.image.revision` label on `bot` and `web` matches before touching running containers. If a new `:staging` image fails `docker compose up` or the readiness probe, `deploy/rollout.sh` rolls back automatically (re-verifying readiness on the restored digest) **and records the rejected target digest in `REJECTED_STATE_FILE`** so subsequent timer ticks do not re-attempt the broken image until a new digest is published (or an operator explicitly sets `FORCE_ROLLOUT=1`).
 
-Both images run on Node 22 as non-root users (`node` for bot, `nextjs` for web), directly start Node (no PM2), and use a read-only root filesystem with `tmpfs` mounts, `cap_drop: ALL`, `no-new-privileges: true` and a bridge network. All durable state lives in Supabase.
+Both images run on Node 26 as non-root users (`node` for bot, `nextjs` for web), directly start Node (no PM2), and use a read-only root filesystem with `tmpfs` mounts, `cap_drop: ALL`, `no-new-privileges: true` and a bridge network. All durable state lives in Supabase.
 
 ### Explicit Slash command registration
 

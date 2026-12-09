@@ -11,7 +11,3 @@ updates:
         update-types:
           - "minor"
           - "patch"
-    ignore:
-      # Garder @types/node aligné sur le runtime Docker (Node 22) jusqu'à la migration Node 26 LTS.
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]

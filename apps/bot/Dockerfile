@@ -1,4 +1,4 @@
-FROM node:22-slim AS builder
+FROM node:26-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json ./packages/shared/package.json
@@ -10,7 +10,7 @@ COPY apps/bot ./apps/bot
 RUN npm run build --workspace=@hub/shared
 RUN npm run build --workspace=@hub/bot
 
-FROM node:22-slim AS dependencies
+FROM node:26-slim AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json ./packages/shared/package.json
@@ -18,7 +18,7 @@ COPY apps/bot/package.json ./apps/bot/package.json
 COPY apps/web/package.json ./apps/web/package.json
 RUN npm ci --omit=dev --workspace=@hub/bot --workspace=@hub/shared && npm cache clean --force
 
-FROM node:22-slim AS runner
+FROM node:26-slim AS runner
 ENV NODE_ENV=production PORT=8080
 WORKDIR /app
 COPY --from=dependencies --chown=node:node /app/ ./
