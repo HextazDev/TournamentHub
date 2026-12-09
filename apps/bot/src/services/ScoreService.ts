@@ -1,16 +1,19 @@
-import { type Client, ModalSubmitInteraction, ButtonInteraction, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, TextChannel, StringSelectMenuInteraction, ModalBuilder, TextInputBuilder, TextInputStyle } from "discord.js";
+import { type Client, ModalSubmitInteraction, ButtonInteraction, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, TextChannel, StringSelectMenuInteraction, ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags } from "discord.js";
 import { supabase } from "../lib/supabase";
 import { LeaderboardService } from "./LeaderboardService";
 import { SwissGeneratorService } from "./SwissGeneratorService";
 import { LifecycleService } from "./LifecycleService";
 import { IntegrationBus } from "./IntegrationBus";
-import { tBot, getGuildLanguage, getPhaseLanguage, type BotLocale } from "../i18n";
+import { tBot, getGuildLanguage, getPhaseLanguage, isBotLocale, resolveDiscordFallbackLocale, type BotLocale } from "../i18n";
 import { logger } from "../utils/logger";
 import { isFinishedMatchStatus, isSyntheticDiscordId } from "@hub/shared";
-import { resolveActiveDiscordGuild, resolveOrganization } from "../utils/tenant";
+import { resolveActiveDiscordGuild, resolveOrganization, unwrapSingle, type ResolvedOrganization } from "../utils/tenant";
 import { assertChannelInGuild, isChannelInGuild } from "../utils/discordChannel";
+import { truncateDiscordText } from "../utils/discordText";
 
 type MatchValidationUpdate = { status: "COMPLETED" } | { status: "CONTESTED" };
+
+const MAX_DISCORD_TEXT_INPUT_LABEL = 45;
 
 export type MatchCompletionSource = "DISCORD" | "WEB_CAPTAIN" | "WEB_STAFF" | "TO_FORCE";
 
@@ -39,8 +42,78 @@ interface ProgressPhaseRow {
   settings?: { swiss_rounds_count?: number } | null;
 }
 
+interface ScopedTournamentRow {
+  id?: string;
+  organization_id?: string | null;
+  status?: string | null;
+  language?: string | null;
+}
+
+interface ScopedPhaseRow {
+  id?: string;
+  tournament_id?: string | null;
+  discord_channel_id?: string | null;
+  tournaments?: ScopedTournamentRow | ScopedTournamentRow[] | null;
+}
+
+interface ScopedTeamRow {
+  id?: string;
+  name?: string | null;
+  captain_discord_id?: string | null;
+}
+
+interface ScopedMatchRow {
+  id: string;
+  phase_id: string | null;
+  group_id?: string | null;
+  round_number?: number | null;
+  match_number?: number | null;
+  team1_id: string | null;
+  team2_id: string | null;
+  team1_score: number | null;
+  team2_score: number | null;
+  status: string;
+  reported_by_team_id: string | null;
+  discord_channel_id?: string | null;
+  next_match_winner_id?: string | null;
+  next_match_loser_id?: string | null;
+  teamA?: ScopedTeamRow | ScopedTeamRow[] | null;
+  teamB?: ScopedTeamRow | ScopedTeamRow[] | null;
+  phases?: ScopedPhaseRow | ScopedPhaseRow[] | null;
+}
+
+type ScopedMatchResolution =
+  | {
+      ok: true;
+      org: ResolvedOrganization;
+      lang: BotLocale;
+      match: ScopedMatchRow;
+      teamA: ScopedTeamRow | undefined;
+      teamB: ScopedTeamRow | undefined;
+      phase: ScopedPhaseRow | undefined;
+    }
+  | {
+      ok: false;
+      lang: BotLocale;
+      messageKey:
+        | "score.serverOnly"
+        | "score.discordNotConfigured"
+        | "score.matchNotFound"
+        | "score.notPending"
+        | "common.commandError";
+    };
+
+const STRICT_SCORE_REGEX = /^\d{1,2}$/;
+
 function isValidScore(val: number): boolean {
   return Number.isInteger(val) && val >= 0 && val <= 99;
+}
+
+function parseStrictScore(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!STRICT_SCORE_REGEX.test(trimmed)) return null;
+  const val = Number(trimmed);
+  return isValidScore(val) ? val : null;
 }
 
 function formatBracketCaptainMention(captainId: string | null | undefined): string {
@@ -49,58 +122,216 @@ function formatBracketCaptainMention(captainId: string | null | undefined): stri
 }
 
 export class ScoreService {
+  /**
+   * Charge un match avec contrôle strict du serveur Discord actif (`SEC-26`), de son organisation (`SEC-01`)
+   * et du statut `ACTIVE` du tournoi, en une seule requête jointe (sans aller-retour `getPhaseLanguage` ni fuite de langue).
+   */
+  private static async loadScopedActiveMatch(
+    guildId: string | null | undefined,
+    locale: string | null | undefined,
+    matchId: string | undefined,
+  ): Promise<ScopedMatchResolution> {
+    if (!guildId) {
+      return { ok: false, lang: resolveDiscordFallbackLocale(locale), messageKey: "score.serverOnly" };
+    }
+
+    let org: ResolvedOrganization | null;
+    try {
+      org = await resolveOrganization(guildId);
+    } catch (err: unknown) {
+      logger.error(`[ScoreService] Échec de résolution d'organisation (${guildId}):`, err);
+      return { ok: false, lang: resolveDiscordFallbackLocale(locale), messageKey: "common.commandError" };
+    }
+
+    if (!org || !org.discordEnabled) {
+      const fallbackLang: BotLocale = org?.language ?? resolveDiscordFallbackLocale(locale);
+      return { ok: false, lang: fallbackLang, messageKey: "score.discordNotConfigured" };
+    }
+
+    if (!matchId) {
+      return { ok: false, lang: org.language, messageKey: "score.matchNotFound" };
+    }
+
+    const { data, error: matchError } = await supabase
+      .from("matches")
+      .select(
+        "*, teamA:teams!matches_team1_id_fkey(id, name, captain_discord_id), teamB:teams!matches_team2_id_fkey(id, name, captain_discord_id), phases!inner(id, tournament_id, discord_channel_id, tournaments!inner(id, organization_id, status, language))",
+      )
+      .eq("id", matchId)
+      .single();
+
+    if (matchError && matchError.code !== "PGRST116") {
+      logger.error(`[ScoreService] Échec de lecture du match ${matchId}:`, matchError);
+      return { ok: false, lang: org.language, messageKey: "common.commandError" };
+    }
+
+    const match = data as ScopedMatchRow | null;
+    if (!match) {
+      return { ok: false, lang: org.language, messageKey: "score.matchNotFound" };
+    }
+
+    const phase = unwrapSingle(match.phases);
+    const tourney = unwrapSingle(phase?.tournaments);
+    if (!tourney || tourney.organization_id !== org.id) {
+      logger.warn(`[ScoreService] Accès cross-organisation refusé pour le match ${matchId} (org ${org.id}).`);
+      // Toujours répondre dans la langue de l'organisation appelante (aucune fuite de langue du tournoi tiers).
+      return { ok: false, lang: org.language, messageKey: "score.matchNotFound" };
+    }
+
+    const lang: BotLocale = isBotLocale(tourney.language) ? tourney.language : org.language;
+    if (tourney.status !== "ACTIVE") {
+      return { ok: false, lang, messageKey: "score.notPending" };
+    }
+
+    return {
+      ok: true,
+      org,
+      lang,
+      match,
+      teamA: unwrapSingle(match.teamA),
+      teamB: unwrapSingle(match.teamB),
+      phase,
+    };
+  }
+
+  private static buildValidationPrompt(
+    lang: BotLocale,
+    params: {
+      matchId: string;
+      opponentTeamId: string;
+      reporterName: string;
+      team1Name: string;
+      team2Name: string;
+      score1: number;
+      score2: number;
+    },
+  ) {
+    const embed = new EmbedBuilder()
+      .setTitle(tBot(lang, "score.waitingValidationTitle"))
+      .setDescription(
+        tBot(lang, "score.waitingValidationDesc", {
+          myTeam: params.reporterName,
+          team1: params.team1Name,
+          score1: params.score1,
+          team2: params.team2Name,
+          score2: params.score2,
+        }),
+      )
+      .setColor(0xffa500);
+
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`btn_score_val_${params.matchId}_${params.opponentTeamId}`)
+        .setLabel(tBot(lang, "score.validateBtn"))
+        .setStyle(ButtonStyle.Success)
+        .setEmoji("✅"),
+      new ButtonBuilder()
+        .setCustomId(`btn_score_deny_${params.matchId}_${params.opponentTeamId}`)
+        .setLabel(tBot(lang, "score.contestBtn"))
+        .setStyle(ButtonStyle.Danger)
+        .setEmoji("❌"),
+    );
+
+    return { embed, row };
+  }
+
   public static async handleSelectMenu(interaction: StringSelectMenuInteraction) {
-    if (interaction.customId !== 'select_match_to_score') return;
+    if (interaction.customId !== "select_match_to_score") return;
 
     const matchId = interaction.values[0];
     const captainId = interaction.user.id;
 
-    await interaction.deferReply({ ephemeral: true });
-
-    const { data: match } = await supabase
-      .from('matches')
-      .select('*, teamA:teams!matches_team1_id_fkey(id, name, captain_discord_id), teamB:teams!matches_team2_id_fkey(id, name, captain_discord_id)')
-      .eq('id', matchId)
-      .single();
-
-    const lang = await getPhaseLanguage(interaction.guildId, match?.phase_id);
-
-    if (!match) {
-      return interaction.editReply({ content: tBot(lang, 'score.matchNotFound') });
+    // Ne jamais appeler deferReply() avant showModal() : Discord.js lève InteractionAlreadyReplied sinon.
+    const resolved = await this.loadScopedActiveMatch(interaction.guildId, interaction.locale, matchId);
+    if (!resolved.ok) {
+      return interaction.reply({ content: tBot(resolved.lang, resolved.messageKey), ephemeral: true });
     }
 
-    if (match.status !== 'PENDING' && match.status !== 'IN_PROGRESS') {
-      return interaction.editReply({ content: tBot(lang, 'score.notPending') });
-    }
+    const { lang, match, teamA, teamB } = resolved;
 
-    const isTeam1 = match.teamA?.captain_discord_id === captainId;
-    const isTeam2 = match.teamB?.captain_discord_id === captainId;
+    const isTeam1 = teamA?.captain_discord_id === captainId;
+    const isTeam2 = teamB?.captain_discord_id === captainId;
 
     if (!isTeam1 && !isTeam2) {
-      return interaction.editReply({ content: tBot(lang, 'score.notCaptain') });
+      return interaction.reply({ content: tBot(lang, "score.notCaptain"), ephemeral: true });
     }
 
     const myTeamId = isTeam1 ? match.team1_id : match.team2_id;
-    const myName = isTeam1 ? match.teamA?.name : match.teamB?.name;
-    const unknownTeam = tBot(lang, 'score.unknownTeam');
-    const oppName = isTeam1 ? match.teamB?.name || unknownTeam : match.teamA?.name || unknownTeam;
+    if (!myTeamId) {
+      return interaction.reply({ content: tBot(lang, "score.matchNotFound"), ephemeral: true });
+    }
+
+    const unknownTeam = tBot(lang, "score.unknownTeam");
+    const team1Name = teamA?.name || unknownTeam;
+    const team2Name = teamB?.name || unknownTeam;
+
+    if (match.status === "WAITING_VALIDATION") {
+      const reportedByTeam1 = match.reported_by_team_id !== null && match.reported_by_team_id === match.team1_id;
+      const reportedByTeam2 = match.reported_by_team_id !== null && match.reported_by_team_id === match.team2_id;
+
+      if (!reportedByTeam1 && !reportedByTeam2) {
+        logger.warn(
+          `[ScoreService] Match ${match.id} en WAITING_VALIDATION avec reported_by_team_id incohérent (${String(match.reported_by_team_id)}).`,
+        );
+        return interaction.reply({ content: tBot(lang, "score.notPending"), ephemeral: true });
+      }
+
+      const score1 = typeof match.team1_score === "number" ? match.team1_score : 0;
+      const score2 = typeof match.team2_score === "number" ? match.team2_score : 0;
+
+      if (match.reported_by_team_id === myTeamId) {
+        return interaction.reply({
+          content: tBot(lang, "score.waitingOpponentValidation", {
+            team1: team1Name,
+            score1,
+            team2: team2Name,
+            score2,
+          }),
+          ephemeral: true,
+        });
+      }
+
+      const reporterName = reportedByTeam1 ? team1Name : team2Name;
+      const { embed, row } = this.buildValidationPrompt(lang, {
+        matchId: match.id,
+        opponentTeamId: myTeamId,
+        reporterName,
+        team1Name,
+        team2Name,
+        score1,
+        score2,
+      });
+
+      return interaction.reply({
+        embeds: [embed],
+        components: [row],
+        ephemeral: true,
+      });
+    }
+
+    if (match.status !== "PENDING" && match.status !== "IN_PROGRESS") {
+      return interaction.reply({ content: tBot(lang, "score.notPending"), ephemeral: true });
+    }
+
+    const myName = isTeam1 ? team1Name : team2Name;
+    const oppName = isTeam1 ? team2Name : team1Name;
 
     const modal = new ModalBuilder()
-      .setCustomId(`modal_score_${matchId}_${myTeamId}`)
-      .setTitle(tBot(lang, 'score.modalTitle'));
+      .setCustomId(`modal_score_${match.id}_${myTeamId}`)
+      .setTitle(tBot(lang, "score.modalTitle"));
 
     const myScoreInput = new TextInputBuilder()
-      .setCustomId('my_score')
-      .setLabel(tBot(lang, 'score.myScoreLabel', { name: myName ?? unknownTeam }))
-      .setPlaceholder(tBot(lang, 'score.myScorePlaceholder'))
+      .setCustomId("my_score")
+      .setLabel(truncateDiscordText(tBot(lang, "score.myScoreLabel", { name: myName }), MAX_DISCORD_TEXT_INPUT_LABEL))
+      .setPlaceholder(tBot(lang, "score.myScorePlaceholder"))
       .setStyle(TextInputStyle.Short)
       .setMaxLength(2)
       .setRequired(true);
 
     const oppScoreInput = new TextInputBuilder()
-      .setCustomId('opponent_score')
-      .setLabel(tBot(lang, 'score.oppScoreLabel', { name: oppName }))
-      .setPlaceholder(tBot(lang, 'score.oppScorePlaceholder'))
+      .setCustomId("opponent_score")
+      .setLabel(truncateDiscordText(tBot(lang, "score.oppScoreLabel", { name: oppName }), MAX_DISCORD_TEXT_INPUT_LABEL))
+      .setPlaceholder(tBot(lang, "score.oppScorePlaceholder"))
       .setStyle(TextInputStyle.Short)
       .setMaxLength(2)
       .setRequired(true);
@@ -118,90 +349,102 @@ export class ScoreService {
     const parts = interaction.customId.split("_");
     const matchId = parts[2];
     const reporterTeamId = parts[3];
+    if (parts.length !== 4 || !matchId || !reporterTeamId) {
+      logger.warn(`[ScoreService] customId de modale de score invalide : ${interaction.customId}`);
+      return;
+    }
 
-    const myScoreRaw = interaction.fields.getTextInputValue("my_score");
-    const oppScoreRaw = interaction.fields.getTextInputValue("opponent_score");
-    const myScore = parseInt(myScoreRaw, 10);
-    const oppScore = parseInt(oppScoreRaw, 10);
+    const myScore = parseStrictScore(interaction.fields.getTextInputValue("my_score"));
+    const oppScore = parseStrictScore(interaction.fields.getTextInputValue("opponent_score"));
 
-    if (isNaN(myScore) || isNaN(oppScore) || !isValidScore(myScore) || !isValidScore(oppScore)) {
-      const guildLang = await getGuildLanguage(interaction.guildId);
-      return interaction.reply({ content: tBot(guildLang, 'score.invalidScore'), ephemeral: true });
+    if (myScore === null || oppScore === null) {
+      const guildLang = interaction.guildId
+        ? await getGuildLanguage(interaction.guildId)
+        : resolveDiscordFallbackLocale(interaction.locale);
+      return interaction.reply({ content: tBot(guildLang, "score.invalidScore"), ephemeral: true });
     }
 
     // Defer immediately to avoid 3-second timeout
     await interaction.deferReply();
 
-    // 1. Check Match
-    const { data: match } = await supabase.from("matches").select("*").eq("id", matchId).single();
-    const lang = await getPhaseLanguage(interaction.guildId, match?.phase_id);
-    if (!match) return interaction.editReply({ content: tBot(lang, 'score.matchNotFound') });
+    // 1. Check tenant, Discord integration, tournament ACTIVE & match (SEC-01, SEC-26)
+    const resolved = await this.loadScopedActiveMatch(interaction.guildId, interaction.locale, matchId);
+    if (!resolved.ok) {
+      return interaction.editReply({ content: tBot(resolved.lang, resolved.messageKey) });
+    }
 
-    if (match.status !== 'PENDING' && match.status !== 'IN_PROGRESS') {
-      return interaction.editReply({ content: tBot(lang, 'score.notPending') });
+    const { lang, match, teamA, teamB } = resolved;
+
+    if (match.status !== "PENDING" && match.status !== "IN_PROGRESS") {
+      return interaction.editReply({ content: tBot(lang, "score.notPending") });
+    }
+
+    if (match.team1_id !== reporterTeamId && match.team2_id !== reporterTeamId) {
+      return interaction.editReply({ content: tBot(lang, "score.notCaptain") });
     }
 
     const isTeamA = match.team1_id === reporterTeamId;
     const team1Score = isTeamA ? myScore : oppScore;
     const team2Score = isTeamA ? oppScore : myScore;
     const opponentTeamId = isTeamA ? match.team2_id : match.team1_id;
+    const myTeam = isTeamA ? teamA : teamB;
+    const oppTeam = isTeamA ? teamB : teamA;
 
-    // 2. Update DB => WAITING_VALIDATION
-    const { error } = await supabase.from("matches")
+    // Vérification capitaine fail-closed : rejette si l'équipe ou son capitaine est absent/différent.
+    if (!myTeam || !myTeam.captain_discord_id || !interaction.user?.id || myTeam.captain_discord_id !== interaction.user.id) {
+      return interaction.editReply({ content: tBot(lang, "score.notCaptain") });
+    }
+
+    if (!opponentTeamId || !oppTeam) {
+      return interaction.editReply({ content: tBot(lang, "score.opponentNotFound") });
+    }
+
+    // 2. Update DB atomique PENDING|IN_PROGRESS => WAITING_VALIDATION (SCR-03)
+    const { data: updatedRows, error } = await supabase
+      .from("matches")
       .update({
         team1_score: team1Score,
         team2_score: team2Score,
         status: "WAITING_VALIDATION",
-        reported_by_team_id: reporterTeamId
+        reported_by_team_id: reporterTeamId,
       })
-      .eq("id", matchId);
+      .eq("id", matchId)
+      .in("status", ["PENDING", "IN_PROGRESS"])
+      .select("id");
 
     if (error) {
-      return interaction.editReply({ content: tBot(lang, 'score.updateError') });
+      logger.error(`[ScoreService] Échec de mise à jour du score pour le match ${matchId}:`, error);
+      return interaction.editReply({ content: tBot(lang, "score.updateError") });
+    }
+
+    if (!updatedRows || updatedRows.length === 0) {
+      logger.warn(`[ScoreService] Soumission concurrente ignorée pour le match ${matchId} : plus en attente.`);
+      return interaction.editReply({ content: tBot(lang, "score.notPending") });
     }
 
     // 3. Avertir l'autre capitaine
-    const { data: oppTeam } = await supabase.from("teams").select("name, captain_discord_id").eq("id", opponentTeamId).single();
-    const { data: myTeam } = await supabase.from("teams").select("name").eq("id", reporterTeamId).single();
+    const unknownTeam = tBot(lang, "score.unknownTeam");
+    const reporterName = myTeam.name || unknownTeam;
+    const oppName = oppTeam.name || unknownTeam;
+    const { embed, row } = this.buildValidationPrompt(lang, {
+      matchId,
+      opponentTeamId,
+      reporterName,
+      team1Name: isTeamA ? reporterName : oppName,
+      team2Name: isTeamA ? oppName : reporterName,
+      score1: team1Score,
+      score2: team2Score,
+    });
 
-    if (!oppTeam) {
-      return interaction.editReply({ content: tBot(lang, 'score.opponentNotFound') });
-    }
-
-    const reporterName = myTeam?.name ?? tBot(lang, 'score.unknownTeam');
-    const embed = new EmbedBuilder()
-      .setTitle(tBot(lang, 'score.waitingValidationTitle'))
-      .setDescription(tBot(lang, 'score.waitingValidationDesc', {
-        myTeam: reporterName,
-        team1: isTeamA ? reporterName : oppTeam.name,
-        score1: team1Score,
-        team2: isTeamA ? oppTeam.name : reporterName,
-        score2: team2Score,
-      }))
-      .setColor(0xFFA500);
-
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`btn_score_val_${matchId}_${opponentTeamId}`)
-        .setLabel(tBot(lang, 'score.validateBtn'))
-        .setStyle(ButtonStyle.Success)
-        .setEmoji("✅"),
-      new ButtonBuilder()
-        .setCustomId(`btn_score_deny_${matchId}_${opponentTeamId}`)
-        .setLabel(tBot(lang, 'score.contestBtn'))
-        .setStyle(ButtonStyle.Danger)
-        .setEmoji("❌")
-    );
-
-    if (interaction.channel && 'send' in interaction.channel) {
+    if (interaction.channel && "send" in interaction.channel) {
       await interaction.channel.send({
-        content: tBot(lang, 'score.notifyOpponent', { captainId: oppTeam.captain_discord_id }),
+        content: tBot(lang, "score.notifyOpponent", { captainId: oppTeam.captain_discord_id ?? "" }),
         embeds: [embed],
-        components: [row]
+        components: [row],
       });
       await interaction.deleteReply();
     } else {
-      await interaction.editReply({ content: tBot(lang, 'score.cannotNotifyHere') });
+      await interaction.editReply({ content: tBot(lang, "score.cannotNotifyHere") });
     }
   }
 
@@ -212,7 +455,7 @@ export class ScoreService {
     const action = parts[2]; // 'val' or 'deny'
     const matchId = parts[3];
     const expectedCaptainTeamId = parts[4];
-    if (!matchId || !expectedCaptainTeamId) {
+    if (parts.length !== 5 || (action !== "val" && action !== "deny") || !matchId || !expectedCaptainTeamId) {
       logger.warn(`[ScoreService] customId de bouton de score invalide : ${interaction.customId}`);
       return;
     }
@@ -221,72 +464,131 @@ export class ScoreService {
     // Les refus passent donc par followUp éphémère pour ne pas écraser ce message.
     await interaction.deferUpdate();
 
-    const { data: match } = await supabase.from("matches").select("*").eq("id", matchId).single();
-    const lang = await getPhaseLanguage(interaction.guildId, match?.phase_id);
-
-    const { data: team } = await supabase.from("teams").select("name, captain_discord_id").eq("id", expectedCaptainTeamId).single();
-
-    if (!team || team.captain_discord_id !== interaction.user.id) {
-      return interaction.followUp({ content: tBot(lang, 'score.onlyOpponentCanValidate'), ephemeral: true });
+    // SEC-01 / SEC-26 : cloisonnement serveur + intégration Discord active + tournoi ACTIVE.
+    const resolved = await this.loadScopedActiveMatch(interaction.guildId, interaction.locale, matchId);
+    if (!resolved.ok) {
+      return interaction.followUp({ content: tBot(resolved.lang, resolved.messageKey), ephemeral: true });
     }
 
-    if (!match) return interaction.followUp({ content: tBot(lang, 'score.matchNotFound'), ephemeral: true });
+    const { org, lang, match, teamA, teamB, phase } = resolved;
 
-    // SCR-05 : seul un score en attente de validation peut être validé ou contesté (vieux message, double-clic, score forcé par un TO).
+    // 1. Vérifier que l'équipe ciblée par le bouton participe bien à CE match et appartient au cliqueur (AUD-SEC-01).
+    const isTeam1Button = expectedCaptainTeamId === match.team1_id;
+    const isTeam2Button = expectedCaptainTeamId === match.team2_id;
+    const clickedTeam = isTeam1Button ? teamA : isTeam2Button ? teamB : undefined;
+    if (!clickedTeam || !clickedTeam.captain_discord_id || clickedTeam.captain_discord_id !== interaction.user.id) {
+      return interaction.followUp({ content: tBot(lang, "score.onlyOpponentCanValidate"), ephemeral: true });
+    }
+
+    // 2. SCR-05 : seul un score en attente de validation peut être validé ou contesté (vieux message, double-clic, score forcé par un TO).
     if (match.status !== "WAITING_VALIDATION") {
       return this.rejectProcessedClick(interaction, lang, matchId, match.status);
     }
 
+    // 3. SCR-04 (fail-closed) : déduire l'équipe adverse légitime depuis reported_by_team_id en base.
+    const reportedByTeam1 = match.reported_by_team_id !== null && match.reported_by_team_id === match.team1_id;
+    const reportedByTeam2 = match.reported_by_team_id !== null && match.reported_by_team_id === match.team2_id;
+    if (!reportedByTeam1 && !reportedByTeam2) {
+      logger.warn(
+        `[ScoreService] Bouton refusé sur le match ${matchId} : reported_by_team_id incohérent (${String(match.reported_by_team_id)}).`,
+      );
+      return interaction.followUp({ content: tBot(lang, "score.onlyOpponentCanValidate"), ephemeral: true });
+    }
+
+    const expectedOpponentTeamId = reportedByTeam1 ? match.team2_id : match.team1_id;
+    if (!expectedOpponentTeamId || expectedCaptainTeamId !== expectedOpponentTeamId) {
+      return interaction.followUp({ content: tBot(lang, "score.onlyOpponentCanValidate"), ephemeral: true });
+    }
+
+    const isEphemeralMessage = Boolean(interaction.message.flags?.has(MessageFlags.Ephemeral));
+    const expectedGuildId = org.discordGuildId ?? interaction.guildId ?? "";
+    const resolvePublicTargetChannel = async (): Promise<TextChannel | undefined> => {
+      if (isEphemeralMessage && expectedGuildId) {
+        const matchChannel = await this.resolveMatchChannel(match, interaction.client, {
+          expectedGuildId,
+          ...(typeof phase?.discord_channel_id === "string" ? { phaseChannelId: phase.discord_channel_id } : {}),
+        }).catch((err: unknown) => {
+          logger.warn(`[ScoreService] Impossible de résoudre le salon du match ${matchId}:`, err);
+          return undefined;
+        });
+        if (matchChannel) return matchChannel;
+      }
+      return interaction.channel && "send" in interaction.channel
+        ? (interaction.channel as TextChannel)
+        : undefined;
+    };
+
     if (action === "deny") {
       const outcome = await this.transitionFromWaitingValidation(matchId, { status: "CONTESTED" });
-      if (outcome === "error") return interaction.followUp({ content: tBot(lang, 'score.updateError'), ephemeral: true });
+      if (outcome === "error") return interaction.followUp({ content: tBot(lang, "score.updateError"), ephemeral: true });
       if (outcome === "already_processed") return this.rejectProcessedClick(interaction, lang, matchId, "WAITING_VALIDATION");
 
-      let toRoleId: string | null = null;
-      if (interaction.guildId) {
-        const org = await resolveOrganization(interaction.guildId);
-        toRoleId = typeof org?.discordConfig?.to_role_id === "string" ? org.discordConfig.to_role_id : null;
-      }
-      const toPing = toRoleId ? `<@&${toRoleId}>` : tBot(lang, 'score.toFallback');
+      const toRoleId = typeof org.discordConfig?.to_role_id === "string" ? org.discordConfig.to_role_id : null;
+      const toPing = toRoleId ? `<@&${toRoleId}>` : tBot(lang, "score.toFallback");
 
       const embedBase = interaction.message.embeds[0];
-      if (!embedBase) return interaction.editReply({ content: tBot(lang, 'score.originalEmbedNotFound'), components: [] });
+      if (!embedBase) return interaction.editReply({ content: tBot(lang, "score.originalEmbedNotFound"), components: [] });
 
       const updatedEmbed = EmbedBuilder.from(embedBase)
-        .setTitle(tBot(lang, 'score.scoreContestedTitle'))
-        .setColor(0xFF0000)
-        .setFooter({ text: tBot(lang, 'score.scoreContestedFooter') });
+        .setTitle(tBot(lang, "score.scoreContestedTitle"))
+        .setColor(0xff0000)
+        .setFooter({ text: tBot(lang, "score.scoreContestedFooter") });
 
-      await interaction.editReply({ content: tBot(lang, 'score.scoreContestedContent', { toPing }), embeds: [updatedEmbed], components: [] });
+      const contestedContent = tBot(lang, "score.scoreContestedContent", { toPing });
+      await interaction.editReply({ content: contestedContent, embeds: [updatedEmbed], components: [] });
 
-    } else if (action === "val") {
+      // Si la contestation provient du message éphémère de /score, un editReply ne ping pas les TO : on relaye dans le salon du match (ou courant).
+      if (isEphemeralMessage) {
+        const targetChannel = await resolvePublicTargetChannel();
+        if (targetChannel) {
+          await targetChannel.send({ content: contestedContent, embeds: [updatedEmbed] }).catch((err: unknown) => {
+            logger.warn(`[ScoreService] Échec d'alerte publique @TO lors de la contestation du match ${matchId}:`, err);
+          });
+        }
+      }
+    } else {
+      const score1 = match.team1_score ?? 0;
+      const score2 = match.team2_score ?? 0;
       let winnerId: string | null = null;
       let loserId: string | null = null;
 
-      if (match.team1_score > match.team2_score) {
+      if (score1 > score2) {
         winnerId = match.team1_id;
         loserId = match.team2_id;
-      } else if (match.team2_score > match.team1_score) {
+      } else if (score2 > score1) {
         winnerId = match.team2_id;
         loserId = match.team1_id;
       }
 
       const outcome = await this.transitionFromWaitingValidation(matchId, { status: "COMPLETED" });
-      if (outcome === "error") return interaction.followUp({ content: tBot(lang, 'score.updateError'), ephemeral: true });
+      if (outcome === "error") return interaction.followUp({ content: tBot(lang, "score.updateError"), ephemeral: true });
       // Un clic concurrent a gagné la transition : aucune progression ni recalcul de classement.
       if (outcome === "already_processed") return this.rejectProcessedClick(interaction, lang, matchId, "WAITING_VALIDATION");
 
+      const teamName = clickedTeam.name || tBot(lang, "score.unknownTeam");
       const embedBase = interaction.message.embeds[0];
+      let updatedEmbed: EmbedBuilder | null = null;
       if (embedBase) {
-        const updatedEmbed = EmbedBuilder.from(embedBase)
-          .setTitle(tBot(lang, 'score.scoreValidatedTitle'))
-          .setColor(0x00FF00)
-          .setDescription(tBot(lang, 'score.scoreValidatedDesc', { teamName: team.name, score1: match.team1_score, score2: match.team2_score }))
-          .setFooter({ text: tBot(lang, 'score.scoreValidatedFooter') });
+        updatedEmbed = EmbedBuilder.from(embedBase)
+          .setTitle(tBot(lang, "score.scoreValidatedTitle"))
+          .setColor(0x00ff00)
+          .setDescription(tBot(lang, "score.scoreValidatedDesc", { teamName, score1, score2 }))
+          .setFooter({ text: tBot(lang, "score.scoreValidatedFooter") });
 
-        await interaction.editReply({ content: tBot(lang, 'score.matchFinished'), embeds: [updatedEmbed], components: [] });
+        await interaction.editReply({ content: tBot(lang, "score.matchFinished"), embeds: [updatedEmbed], components: [] });
       } else {
-        await interaction.editReply({ content: tBot(lang, 'score.scoreValidatedShort'), components: [] });
+        await interaction.editReply({ content: tBot(lang, "score.scoreValidatedShort"), components: [] });
+      }
+
+      // Si la validation provient du message éphémère de /score, publier la confirmation dans le salon du match (AUD-ARC-01).
+      const publicTargetChannel = isEphemeralMessage ? await resolvePublicTargetChannel() : undefined;
+      if (isEphemeralMessage && publicTargetChannel) {
+        const publicPayload = updatedEmbed
+          ? { content: tBot(lang, "score.matchFinished"), embeds: [updatedEmbed] }
+          : { content: tBot(lang, "score.scoreValidatedShort") };
+        await publicTargetChannel.send(publicPayload).catch((err: unknown) => {
+          logger.warn(`[ScoreService] Échec d'annonce publique du score validé pour le match ${matchId}:`, err);
+        });
       }
 
       // Leaderboard calculation for group matches
@@ -294,26 +596,27 @@ export class ScoreService {
         LeaderboardService.calculateGroupStandings(match.group_id).catch(console.error);
       }
 
-      if (interaction.guildId) {
-        const org = await resolveOrganization(interaction.guildId).catch(() => null);
-        if (org) {
-          await IntegrationBus.emit("onMatchCompleted", {
-            organizationId: org.id,
-            ...(typeof match.phase_id === "string" ? { phaseId: match.phase_id } : {}),
-            matchId,
-            discordClient: interaction.client,
-            data: {
-              source: "DISCORD" satisfies MatchCompletionSource,
-              status: "COMPLETED",
-              team1_score: match.team1_score,
-              team2_score: match.team2_score,
-            },
-          });
-        }
-      }
+      await IntegrationBus.emit("onMatchCompleted", {
+        organizationId: org.id,
+        ...(typeof match.phase_id === "string" ? { phaseId: match.phase_id } : {}),
+        matchId,
+        discordClient: interaction.client,
+        data: {
+          source: "DISCORD" satisfies MatchCompletionSource,
+          status: "COMPLETED",
+          team1_score: score1,
+          team2_score: score2,
+        },
+      });
 
-      // Auto-routing in bracket
-      if (interaction.channel && 'send' in interaction.channel) {
+      // Auto-routing in bracket : en flux éphémère (/score), préférer le salon de match/phase résolu plutôt que le salon de commande.
+      if (isEphemeralMessage) {
+        if (publicTargetChannel) {
+          await this.progressTeams(match, publicTargetChannel, winnerId, loserId, interaction.client);
+        } else {
+          await this.progressTeams(match, undefined, winnerId, loserId, interaction.client, { expectedGuildId });
+        }
+      } else if (interaction.channel && "send" in interaction.channel) {
         await this.progressTeams(match, interaction.channel as TextChannel, winnerId, loserId, interaction.client);
       }
     }

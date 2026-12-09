@@ -26,6 +26,11 @@ export function isBotLocale(value: unknown): value is BotLocale {
   return LocaleSchema.safeParse(value).success;
 }
 
+/** Déduit la langue de repli d'une interaction Discord (`en-US`/`en-GB` ➜ `en`, sinon `fr`). */
+export function resolveDiscordFallbackLocale(locale: string | null | undefined): BotLocale {
+  return typeof locale === "string" && locale.toLowerCase().startsWith("en") ? "en" : "fr";
+}
+
 function lookup(dict: Dictionary, key: BotTranslationKey): string | undefined {
   let node: unknown = dict;
   for (const part of key.split('.')) {

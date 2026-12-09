@@ -65,6 +65,7 @@ export async function resolveOrganization(identifier: string): Promise<ResolvedO
 async function resolveOrganizationUncached(identifier: string): Promise<ResolvedOrganization | null> {
 
   let orgRow: Record<string, unknown> | null = null;
+  let discordIntRow: Record<string, unknown> | null | undefined = undefined;
 
   if (UUID_REGEX.test(identifier)) {
     const { data, error } = await supabase.from("organizations").select("*").eq("id", identifier).maybeSingle();
@@ -76,21 +77,30 @@ async function resolveOrganizationUncached(identifier: string): Promise<Resolved
   }
 
   // SEC-01 : résoudre l'external_id Discord AVANT le slug pour empêcher le squat de snowflakes
+  // AUD-PRF-02 : jointure `organizations(*)` pour résoudre un guildId Discord en 1 seule requête (repli si mock plat).
   if (!orgRow) {
     const { data: intData, error: intError } = await supabase
       .from("organization_integrations")
-      .select("*")
+      .select("*, organizations(*)")
       .eq("provider", "DISCORD")
       .eq("external_id", identifier)
       .maybeSingle();
     if (intError && intError.code !== "PGRST116") throw intError;
     const intRow = intData as Record<string, unknown> | null;
     if (intRow && typeof intRow.organization_id === "string") {
-      const { data, error } = await supabase.from("organizations").select("*").eq("id", intRow.organization_id).maybeSingle();
-      if (error && error.code !== "PGRST116") throw error;
-      const candidate = data as Record<string, unknown> | null;
-      if (candidate && typeof candidate.id === "string" && typeof candidate.slug === "string") {
-        orgRow = candidate;
+      discordIntRow = intRow;
+      const embeddedOrg = unwrapSingle(
+        intRow.organizations as Record<string, unknown> | Record<string, unknown>[] | null | undefined,
+      );
+      if (embeddedOrg && typeof embeddedOrg.id === "string" && typeof embeddedOrg.slug === "string") {
+        orgRow = embeddedOrg;
+      } else {
+        const { data, error } = await supabase.from("organizations").select("*").eq("id", intRow.organization_id).maybeSingle();
+        if (error && error.code !== "PGRST116") throw error;
+        const candidate = data as Record<string, unknown> | null;
+        if (candidate && typeof candidate.id === "string" && typeof candidate.slug === "string") {
+          orgRow = candidate;
+        }
       }
     }
   }
@@ -109,17 +119,22 @@ async function resolveOrganizationUncached(identifier: string): Promise<Resolved
     return null;
   }
 
-  const { data: discordInt, error: discordIntError } = await supabase
-    .from("organization_integrations")
-    .select("*")
-    .eq("organization_id", orgRow.id)
-    .eq("provider", "DISCORD")
-    .maybeSingle();
-  // CLN-07 : une erreur DB transitoire ne doit jamais être masquée en `discordEnabled: false` puis mise en cache.
-  if (discordIntError && discordIntError.code !== "PGRST116") throw discordIntError;
+  let intRecord: Record<string, unknown> | null;
+  if (discordIntRow !== undefined) {
+    intRecord = discordIntRow;
+  } else {
+    const { data: discordInt, error: discordIntError } = await supabase
+      .from("organization_integrations")
+      .select("*")
+      .eq("organization_id", orgRow.id)
+      .eq("provider", "DISCORD")
+      .maybeSingle();
+    // CLN-07 : une erreur DB transitoire ne doit jamais être masquée en `discordEnabled: false` puis mise en cache.
+    if (discordIntError && discordIntError.code !== "PGRST116") throw discordIntError;
+    intRecord = discordInt as Record<string, unknown> | null;
+  }
 
-  const intRecord = discordInt as Record<string, unknown> | null;
-  const hasDiscordInt = intRecord && typeof intRecord.organization_id === "string";
+  const validDiscordInt = intRecord && typeof intRecord.organization_id === "string" ? intRecord : null;
 
   return {
     id: orgRow.id,
@@ -132,12 +147,12 @@ async function resolveOrganizationUncached(identifier: string): Promise<Resolved
         : typeof orgRow.public_contact_url === "string"
           ? orgRow.public_contact_url
           : null,
-    discordGuildId: hasDiscordInt && typeof intRecord.external_id === "string" ? intRecord.external_id : null,
+    discordGuildId: validDiscordInt && typeof validDiscordInt.external_id === "string" ? validDiscordInt.external_id : null,
     // LIFE-02 : sans serveur lié, une intégration « active » n'a aucun effet Discord possible.
-    discordEnabled: hasDiscordInt ? Boolean(intRecord.enabled) && typeof intRecord.external_id === "string" : false,
+    discordEnabled: validDiscordInt ? Boolean(validDiscordInt.enabled) && typeof validDiscordInt.external_id === "string" : false,
     discordConfig:
-      hasDiscordInt && typeof intRecord.config === "object" && intRecord.config !== null
-        ? (intRecord.config as Record<string, unknown>)
+      validDiscordInt && typeof validDiscordInt.config === "object" && validDiscordInt.config !== null
+        ? (validDiscordInt.config as Record<string, unknown>)
         : {},
   };
 }
@@ -211,7 +226,7 @@ interface JoinedMatchRow {
   phases?: { tournaments?: TournamentTenantRow | TournamentTenantRow[] | null } | { tournaments?: TournamentTenantRow | TournamentTenantRow[] | null }[] | null;
 }
 
-function unwrapSingle<T>(value: T | T[] | null | undefined): T | undefined {
+export function unwrapSingle<T>(value: T | T[] | null | undefined): T | undefined {
   return Array.isArray(value) ? value[0] : (value ?? undefined);
 }
 

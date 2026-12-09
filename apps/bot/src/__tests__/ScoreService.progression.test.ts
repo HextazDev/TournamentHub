@@ -79,7 +79,7 @@ function seedDatabase(matchStatus = "PENDING", matchOverrides: Record<string, un
       { id: "phase-1", tournament_id: "tourney-1", format: "SINGLE_ELIM" },
     ],
     tournaments: [
-      { id: "tourney-1", organization_id: "org-1", language: "fr" },
+      { id: "tourney-1", organization_id: "org-1", status: "ACTIVE", language: "fr" },
     ],
     organizations: [
       { id: "org-1", slug: "org-1", name: "Org 1", language: "fr" },
@@ -107,7 +107,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
     vi.clearAllMocks();
   });
 
-  describe("SCR-01: Validation des scores Discord [-99, 99]", () => {
+  describe("SCR-01: Validation des scores Discord [0, 99]", () => {
     it.each([
       ["-1", "2"],
       ["2", "-1"],
@@ -115,6 +115,9 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       ["2", "150"],
       ["abc", "2"],
       ["2", "xyz"],
+      ["2abc", "1"],
+      ["1.5", "2"],
+      ["+2", "1"],
     ])("rejette le score (%s, %s) avec un message éphémère d'erreur", async (scoreA, scoreB) => {
       seedDatabase("PENDING");
 
@@ -147,6 +150,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
         values: ["match-1"],
         user: { id: "random-imposter" }, // Ni captain-a ni captain-b
         guildId: "guild-1",
+        reply: vi.fn().mockResolvedValue(undefined),
         deferReply: vi.fn().mockResolvedValue(undefined),
         editReply: vi.fn().mockResolvedValue(undefined),
         showModal: vi.fn().mockResolvedValue(undefined),
@@ -154,14 +158,15 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
 
       await ScoreService.handleSelectMenu(interaction as never);
 
-      expect(interaction.deferReply).toHaveBeenCalledWith({ ephemeral: true });
-      expect(interaction.editReply).toHaveBeenCalledWith({
+      expect(interaction.deferReply).not.toHaveBeenCalled();
+      expect(interaction.reply).toHaveBeenCalledWith({
         content: tBot("fr", "score.notCaptain"),
+        ephemeral: true,
       });
       expect(interaction.showModal).not.toHaveBeenCalled();
     });
 
-    it("affiche la modale de saisie de score si l'utilisateur est le capitaine de l'équipe", async () => {
+    it("affiche la modale de saisie de score directement (sans deferReply) si l'utilisateur est le capitaine de l'équipe", async () => {
       seedDatabase("PENDING");
 
       const interaction = {
@@ -169,6 +174,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
         values: ["match-1"],
         user: { id: "captain-a" }, // Capitaine légitime de Alpha
         guildId: "guild-1",
+        reply: vi.fn().mockResolvedValue(undefined),
         deferReply: vi.fn().mockResolvedValue(undefined),
         editReply: vi.fn().mockResolvedValue(undefined),
         showModal: vi.fn().mockResolvedValue(undefined),
@@ -176,6 +182,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
 
       await ScoreService.handleSelectMenu(interaction as never);
 
+      expect(interaction.deferReply).not.toHaveBeenCalled();
       expect(interaction.showModal).toHaveBeenCalledTimes(1);
     });
   });
