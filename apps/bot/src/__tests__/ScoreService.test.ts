@@ -193,6 +193,24 @@ describe("ScoreService.handleButton - SCR-05 idempotence valider / contester", (
     expect(interaction.editReply).not.toHaveBeenCalled();
     expect(progressSpy).not.toHaveBeenCalled();
   });
+
+  it("SCR-04: customId forgé avec l'équipe du rapporteur ➜ refus d'auto-validation", async () => {
+    const fake = seed("WAITING_VALIDATION");
+    const interaction = {
+      ...buttonInteraction("val", "captain-a"),
+      customId: "btn_score_val_match-1_team-a",
+    };
+
+    await ScoreService.handleButton(interaction as never);
+
+    expect(matchStatus(fake)).toBe("WAITING_VALIDATION");
+    expect(fake.writesTo("matches", "update")).toHaveLength(0);
+    expect(interaction.followUp).toHaveBeenCalledWith({
+      content: "❌ Seul le capitaine adverse peut valider ou contester ce score.",
+      ephemeral: true,
+    });
+    expect(progressSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("ScoreService.progressTeams - SWS-06 ronde suisse déjà générée", () => {

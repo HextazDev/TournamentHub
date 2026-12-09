@@ -1,81 +1,239 @@
-import { SlashCommandBuilder, ChatInputCommandInteraction, ActionRowBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder } from "discord.js";
+import {
+  SlashCommandBuilder,
+  ChatInputCommandInteraction,
+  ActionRowBuilder,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
+} from "discord.js";
 import { supabase } from "../lib/supabase";
-import { tBot, getGuildLanguage, discordLocalizations } from "../i18n";
+import { tBot, discordLocalizations, type BotLocale } from "../i18n";
+import { resolveOrganization, type ResolvedOrganization } from "../utils/tenant";
+import { logger } from "../utils/logger";
+
+const MAX_DISCORD_SELECT_OPTIONS = 25;
+const MAX_DISCORD_OPTION_TEXT = 100;
+const SCOREABLE_MATCH_STATUSES = ["PENDING", "IN_PROGRESS", "WAITING_VALIDATION"] as const;
+
+interface JoinedTournament {
+  id: string;
+  organization_id: string;
+  status: string;
+}
+
+interface CaptainTeamRow {
+  id: string;
+  name: string;
+  tournaments: JoinedTournament | JoinedTournament[] | null;
+}
+
+interface JoinedTeamName {
+  name: string | null;
+}
+
+interface JoinedPhase {
+  name: string | null;
+  tournaments: JoinedTournament | JoinedTournament[] | null;
+}
+
+interface ScoreableMatchRow {
+  id: string;
+  round_number: number | null;
+  match_number: number | null;
+  team1_id: string | null;
+  team2_id: string | null;
+  team1_score: number | null;
+  team2_score: number | null;
+  status: string;
+  reported_by_team_id: string | null;
+  team1: JoinedTeamName | JoinedTeamName[] | null;
+  team2: JoinedTeamName | JoinedTeamName[] | null;
+  phases: JoinedPhase | JoinedPhase[] | null;
+}
+
+function unwrapSingle<T>(value: T | T[] | null | undefined): T | undefined {
+  return Array.isArray(value) ? value[0] : (value ?? undefined);
+}
+
+function resolveFallbackLocale(locale: string | undefined): BotLocale {
+  return typeof locale === "string" && locale.toLowerCase().startsWith("en") ? "en" : "fr";
+}
 
 export const data = new SlashCommandBuilder()
   .setName("score")
-  .setDescription(tBot('en', 'score.commandDescription'))
-  .setDescriptionLocalizations(discordLocalizations('score.commandDescription'));
+  .setDescription(tBot("en", "score.commandDescription"))
+  .setDescriptionLocalizations(discordLocalizations("score.commandDescription"));
 
 export async function execute(interaction: ChatInputCommandInteraction) {
+  if (!interaction.guildId) {
+    return interaction.reply({
+      content: tBot(resolveFallbackLocale(interaction.locale), "score.serverOnly"),
+      ephemeral: true,
+    });
+  }
+
+  let org: ResolvedOrganization | null;
+  try {
+    org = await resolveOrganization(interaction.guildId);
+  } catch (err: unknown) {
+    logger.error(`[score] Échec de résolution d'organisation pour le serveur ${interaction.guildId}:`, err);
+    return interaction.reply({
+      content: tBot(resolveFallbackLocale(interaction.locale), "common.commandError"),
+      ephemeral: true,
+    });
+  }
+
+  if (!org || !org.discordEnabled) {
+    const lang: BotLocale = org?.language ?? resolveFallbackLocale(interaction.locale);
+    return interaction.reply({
+      content: tBot(lang, "score.discordNotConfigured"),
+      ephemeral: true,
+    });
+  }
+
+  const lang: BotLocale = org.language;
   const captainId = interaction.user.id;
-  const lang = await getGuildLanguage(interaction.guildId);
 
-  // 1. Trouver les équipes où l'utilisateur est capitaine
-  const { data: teams, error: teamsError } = await supabase
+  // 1. Trouver les équipes où l'utilisateur est capitaine dans l'organisation du serveur courant (SEC-01)
+  const { data: teamsData, error: teamsError } = await supabase
     .from("teams")
-    .select("id, name")
-    .eq("captain_discord_id", captainId);
+    .select("id, name, tournaments!inner(id, organization_id, status)")
+    .eq("captain_discord_id", captainId)
+    .eq("tournaments.organization_id", org.id);
 
-  if (teamsError || !teams || teams.length === 0) {
-    return interaction.reply({ content: tBot(lang, 'score.notCaptainOfAnyTeam'), ephemeral: true });
+  if (teamsError) {
+    logger.error(`[score] Échec de lecture des équipes du capitaine ${captainId} (org ${org.id}):`, teamsError);
+    return interaction.reply({ content: tBot(lang, "common.commandError"), ephemeral: true });
   }
 
-  const teamIds = teams.map((t: any) => t.id);
-
-  // 2. Trouver les matchs PENDING ou IN_PROGRESS pour ces équipes (avec un adversaire défini, hors TBD)
-  const { data: matches, error: matchesError } = await supabase
-    .from("matches")
-    .select("id, round_number, match_number, team1_id, team2_id, phases(name), status")
-    .in("status", ["PENDING", "IN_PROGRESS"])
-    .not("team1_id", "is", null)
-    .not("team2_id", "is", null)
-    .order("round_number", { ascending: true });
-
-  if (matchesError || !matches || matches.length === 0) {
-    return interaction.reply({ content: tBot(lang, 'score.noPendingMatch'), ephemeral: true });
+  const teams = (teamsData ?? []) as CaptainTeamRow[];
+  if (teams.length === 0) {
+    return interaction.reply({ content: tBot(lang, "score.notCaptainOfAnyTeam"), ephemeral: true });
   }
 
-  const captainMatches = matches.filter((m: any) => teamIds.includes(m.team1_id) || teamIds.includes(m.team2_id));
+  const activeTeamIds = teams
+    .filter((team) => {
+      const tourney = unwrapSingle(team.tournaments);
+      return tourney?.organization_id === org.id && tourney.status === "ACTIVE";
+    })
+    .map((team) => team.id);
+
+  if (activeTeamIds.length === 0) {
+    return interaction.reply({ content: tBot(lang, "score.noPendingMatch"), ephemeral: true });
+  }
+
+  // 2. Requêtes jointes sans N+1 ni interpolation `.or()` (SEC-43), bornées aux tournois ACTIVE de l'organisation
+  const matchSelect =
+    "id, round_number, match_number, team1_id, team2_id, team1_score, team2_score, status, reported_by_team_id, team1:team1_id(name), team2:team2_id(name), phases!inner(name, tournaments!inner(id, organization_id, status))";
+
+  const queryMatchesBySlot = (slot: "team1_id" | "team2_id") =>
+    supabase
+      .from("matches")
+      .select(matchSelect)
+      .in("status", [...SCOREABLE_MATCH_STATUSES])
+      .not("team1_id", "is", null)
+      .not("team2_id", "is", null)
+      .in(slot, activeTeamIds)
+      .eq("phases.tournaments.organization_id", org.id)
+      .eq("phases.tournaments.status", "ACTIVE")
+      .order("round_number", { ascending: true })
+      .order("match_number", { ascending: true });
+
+  const [slot1Res, slot2Res] = await Promise.all([
+    queryMatchesBySlot("team1_id"),
+    queryMatchesBySlot("team2_id"),
+  ]);
+
+  if (slot1Res.error || slot2Res.error) {
+    logger.error(
+      `[score] Échec de lecture des matchs actifs pour ${captainId} (org ${org.id}):`,
+      slot1Res.error ?? slot2Res.error,
+    );
+    return interaction.reply({ content: tBot(lang, "common.commandError"), ephemeral: true });
+  }
+
+  const activeTeamSet = new Set(activeTeamIds);
+  const uniqueMatches = new Map<string, ScoreableMatchRow>();
+  const combinedRows = [
+    ...((slot1Res.data ?? []) as ScoreableMatchRow[]),
+    ...((slot2Res.data ?? []) as ScoreableMatchRow[]),
+  ];
+
+  for (const match of combinedRows) {
+    if (!match.id || !match.team1_id || !match.team2_id) continue;
+    if (!activeTeamSet.has(match.team1_id) && !activeTeamSet.has(match.team2_id)) continue;
+    const phase = unwrapSingle(match.phases);
+    const tourney = unwrapSingle(phase?.tournaments);
+    if (tourney?.organization_id !== org.id || tourney.status !== "ACTIVE") continue;
+    uniqueMatches.set(match.id, match);
+  }
+
+  const captainMatches = Array.from(uniqueMatches.values()).sort((a, b) => {
+    const roundDiff = (a.round_number ?? Number.MAX_SAFE_INTEGER) - (b.round_number ?? Number.MAX_SAFE_INTEGER);
+    if (roundDiff !== 0) return roundDiff;
+    return (a.match_number ?? Number.MAX_SAFE_INTEGER) - (b.match_number ?? Number.MAX_SAFE_INTEGER);
+  });
 
   if (captainMatches.length === 0) {
-    return interaction.reply({ content: tBot(lang, 'score.noPendingMatch'), ephemeral: true });
+    return interaction.reply({ content: tBot(lang, "score.noPendingMatch"), ephemeral: true });
   }
+
+  const displayedMatches = captainMatches.slice(0, MAX_DISCORD_SELECT_OPTIONS);
+  const unknownTeam = tBot(lang, "score.unknownTeam");
+  const unknownPhase = tBot(lang, "score.unknownPhase");
 
   const selectMenu = new StringSelectMenuBuilder()
     .setCustomId("select_match_to_score")
-    .setPlaceholder(tBot(lang, 'score.selectPlaceholder'));
+    .setPlaceholder(tBot(lang, "score.selectPlaceholder"));
 
-  for (const match of captainMatches) {
-    const isTeam1 = teamIds.includes(match.team1_id);
+  for (const match of displayedMatches) {
+    const isTeam1 = match.team1_id !== null && activeTeamSet.has(match.team1_id);
     const myTeamId = isTeam1 ? match.team1_id : match.team2_id;
-    const oppTeamId = isTeam1 ? match.team2_id : match.team1_id;
+    const oppTeam = unwrapSingle(isTeam1 ? match.team2 : match.team1);
+    const oppName = oppTeam?.name || unknownTeam;
+    const phase = unwrapSingle(match.phases);
+    const phaseName = phase?.name || unknownPhase;
 
-    let oppName = tBot(lang, 'score.unknownTeam');
-    if (oppTeamId) {
-      const { data: oppTeam } = await supabase.from("teams").select("name").eq("id", oppTeamId).single();
-      oppName = oppTeam?.name || oppName;
+    const label = tBot(lang, "score.matchOptionLabel", {
+      phase: phaseName,
+      round: match.round_number ?? 1,
+      opponent: oppName,
+    }).slice(0, MAX_DISCORD_OPTION_TEXT);
+
+    let description: string;
+    if (match.status === "WAITING_VALIDATION") {
+      const scoreParams = {
+        number: match.match_number ?? "?",
+        score1: match.team1_score ?? 0,
+        score2: match.team2_score ?? 0,
+      };
+      description =
+        match.reported_by_team_id === myTeamId
+          ? tBot(lang, "score.matchOptionWaitingOpponent", scoreParams)
+          : tBot(lang, "score.matchOptionToValidate", scoreParams);
+    } else {
+      description = tBot(lang, "score.matchOptionDescription", { number: match.match_number ?? "?" });
     }
-
-    const phaseData: any = match.phases;
-    const phaseName = phaseData?.name || tBot(lang, 'score.unknownPhase');
-    const label = tBot(lang, 'score.matchOptionLabel', { phase: phaseName, round: match.round_number || 1, opponent: oppName }).substring(0, 100);
-    const description = tBot(lang, 'score.matchOptionDescription', { number: match.match_number || '?' });
-    const value = `${match.id}`; 
 
     selectMenu.addOptions(
       new StringSelectMenuOptionBuilder()
         .setLabel(label)
-        .setDescription(description)
-        .setValue(value)
+        .setDescription(description.slice(0, MAX_DISCORD_OPTION_TEXT))
+        .setValue(match.id),
     );
   }
 
   const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(selectMenu);
+  const promptContent =
+    captainMatches.length > MAX_DISCORD_SELECT_OPTIONS
+      ? tBot(lang, "score.selectPromptTruncated", {
+          shown: displayedMatches.length,
+          total: captainMatches.length,
+        })
+      : tBot(lang, "score.selectPrompt");
 
   await interaction.reply({
-    content: tBot(lang, 'score.selectPrompt'),
+    content: promptContent,
     components: [row],
-    ephemeral: true
+    ephemeral: true,
   });
 }

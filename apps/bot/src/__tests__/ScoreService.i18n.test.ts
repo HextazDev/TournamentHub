@@ -38,6 +38,7 @@ function selectMenuInteraction() {
     values: ["match-1"],
     user: { id: "captain-1" },
     guildId: "guild-1",
+    reply: vi.fn(),
     deferReply: vi.fn(),
     editReply: vi.fn(),
   };
@@ -57,7 +58,8 @@ describe("ScoreService - I18N-03 localized replies", () => {
 
     await ScoreService.handleSelectMenu(interaction as never);
 
-    expect(interaction.editReply).toHaveBeenCalledWith({ content: "❌ Match not found." });
+    expect(interaction.deferReply).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith({ content: "❌ Match not found.", ephemeral: true });
   });
 
   it("answers in French when the server language is fr", async () => {
@@ -69,6 +71,7 @@ describe("ScoreService - I18N-03 localized replies", () => {
 
     await ScoreService.handleSelectMenu(interaction as never);
 
-    expect(interaction.editReply).toHaveBeenCalledWith({ content: "❌ Match introuvable." });
+    expect(interaction.deferReply).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith({ content: "❌ Match introuvable.", ephemeral: true });
   });
 });

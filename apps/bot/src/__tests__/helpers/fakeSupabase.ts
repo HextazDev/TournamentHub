@@ -102,6 +102,8 @@ export class FakeSupabase {
 
 class FakeQuery implements PromiseLike<QueryResult> {
   private readonly filters: Filter[] = [];
+  private readonly orders: Array<{ column: string; ascending: boolean }> = [];
+  private selectSpec = "";
   private op: "select" | "update" | "insert" | "upsert" | "delete" = "select";
   private counting = false;
   private payload: Row | Row[] = {};
@@ -112,7 +114,8 @@ class FakeQuery implements PromiseLike<QueryResult> {
   constructor(private readonly db: FakeSupabase, private readonly table: string) {}
 
   /** `{ count: "exact", head: true }` : renvoie `count` sans lignes. */
-  public select(_columns?: string, options?: { count?: "exact"; head?: boolean }) {
+  public select(columns?: string, options?: { count?: "exact"; head?: boolean }) {
+    if (columns) this.selectSpec = columns;
     if (this.op !== "select") this.returning = true;
     if (options?.count === "exact") this.counting = true;
     return this;
@@ -163,7 +166,10 @@ class FakeQuery implements PromiseLike<QueryResult> {
     return this;
   }
 
-  public order() {
+  public order(column?: string, options?: { ascending?: boolean }) {
+    if (column) {
+      this.orders.push({ column, ascending: options?.ascending ?? true });
+    }
     return this;
   }
 
@@ -210,11 +216,150 @@ class FakeQuery implements PromiseLike<QueryResult> {
     return Promise.resolve(this.execute()).then(onfulfilled, onrejected);
   }
 
+  private findById(table: string, id: unknown): Row | null {
+    if (typeof id !== "string" || !id) return null;
+    const rows = this.db.tables[table];
+    if (!rows) return null;
+    const found = rows.find(r => r.id === id);
+    return found ? { ...found } : null;
+  }
+
+  private resolveRelation(currentTable: string, currentRow: Row, segment: string): { table: string; row: Row } | null {
+    const existing = currentRow[segment];
+    if (existing && typeof existing === "object") {
+      const candidate = Array.isArray(existing) ? existing[0] : existing;
+      if (candidate && typeof candidate === "object") {
+        const nextTable = segment === "team1" || segment === "team2" || segment === "teamA" || segment === "teamB" ? "teams" : segment;
+        return { table: nextTable, row: candidate as Row };
+      }
+    }
+    if ((currentTable === "teams" || currentTable === "phases") && segment === "tournaments") {
+      const target = this.findById("tournaments", currentRow.tournament_id);
+      return target ? { table: "tournaments", row: target } : null;
+    }
+    if (currentTable === "matches" && segment === "phases") {
+      const target = this.findById("phases", currentRow.phase_id);
+      return target ? { table: "phases", row: target } : null;
+    }
+    if (currentTable === "matches" && (segment === "team1" || segment === "teamA")) {
+      const target = this.findById("teams", currentRow.team1_id);
+      return target ? { table: "teams", row: target } : null;
+    }
+    if (currentTable === "matches" && (segment === "team2" || segment === "teamB")) {
+      const target = this.findById("teams", currentRow.team2_id);
+      return target ? { table: "teams", row: target } : null;
+    }
+    return null;
+  }
+
+  private resolveColumnValue(row: Row, column: string): unknown {
+    if (!column.includes(".")) return row[column];
+    const parts = column.split(".");
+    let currentTable = this.table;
+    let currentRow: Row = row;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const segment = parts[i];
+      if (!segment) return undefined;
+      const next = this.resolveRelation(currentTable, currentRow, segment);
+      if (!next) return undefined;
+      currentTable = next.table;
+      currentRow = next.row;
+    }
+    const leaf = parts[parts.length - 1];
+    return leaf ? currentRow[leaf] : undefined;
+  }
+
+  private hydrateRow(row: Row): Row | null {
+    const out: Row = { ...row };
+    const spec = this.selectSpec;
+    if (!spec) return out;
+
+    if (this.table === "teams" && /\btournaments(?:!inner)?\s*\(/.test(spec)) {
+      const tourney = out.tournaments ?? this.findById("tournaments", out.tournament_id);
+      if (spec.includes("tournaments!inner") && this.db.tables.tournaments !== undefined && !tourney) {
+        return null;
+      }
+      if (tourney !== null && out.tournaments === undefined) {
+        out.tournaments = tourney;
+      }
+    }
+
+    if (this.table === "phases" && /\btournaments(?:!inner)?\s*\(/.test(spec)) {
+      const tourney = out.tournaments ?? this.findById("tournaments", out.tournament_id);
+      if (spec.includes("tournaments!inner") && this.db.tables.tournaments !== undefined && !tourney) {
+        return null;
+      }
+      if (tourney !== null && out.tournaments === undefined) {
+        out.tournaments = tourney;
+      }
+    }
+
+    if (this.table === "matches") {
+      if (/\bteam1\s*:/.test(spec) && out.team1 === undefined) {
+        out.team1 = this.findById("teams", out.team1_id);
+      }
+      if (/\bteam2\s*:/.test(spec) && out.team2 === undefined) {
+        out.team2 = this.findById("teams", out.team2_id);
+      }
+      if (/\bteamA\s*:/.test(spec) && out.teamA === undefined) {
+        out.teamA = this.findById("teams", out.team1_id);
+      }
+      if (/\bteamB\s*:/.test(spec) && out.teamB === undefined) {
+        out.teamB = this.findById("teams", out.team2_id);
+      }
+      if (/\bphases(?:!inner)?\s*\(/.test(spec)) {
+        const phase =
+          typeof out.phases === "object" && out.phases !== null
+            ? { ...(out.phases as Row) }
+            : this.findById("phases", out.phase_id);
+        if (spec.includes("phases!inner") && this.db.tables.phases !== undefined && !phase) {
+          return null;
+        }
+        if (phase && /\btournaments(?:!inner)?\s*\(/.test(spec)) {
+          const tourney = phase.tournaments ?? this.findById("tournaments", phase.tournament_id);
+          if (spec.includes("tournaments!inner") && this.db.tables.tournaments !== undefined && !tourney) {
+            return null;
+          }
+          if (tourney !== null && phase.tournaments === undefined) {
+            phase.tournaments = tourney;
+          }
+        }
+        if (phase !== null && out.phases === undefined) {
+          out.phases = phase;
+        }
+      }
+    }
+
+    return out;
+  }
+
+  private sortRows(rows: Row[]): Row[] {
+    if (this.orders.length === 0) return rows;
+    return [...rows].sort((a, b) => {
+      for (const { column, ascending } of this.orders) {
+        const av = this.resolveColumnValue(a, column);
+        const bv = this.resolveColumnValue(b, column);
+        if (av === bv) continue;
+        if (av == null && bv == null) continue;
+        if (av == null) return ascending ? 1 : -1;
+        if (bv == null) return ascending ? -1 : 1;
+        let cmp = 0;
+        if (typeof av === "number" && typeof bv === "number") {
+          cmp = av - bv;
+        } else {
+          cmp = String(av).localeCompare(String(bv));
+        }
+        if (cmp !== 0) return ascending ? cmp : -cmp;
+      }
+      return 0;
+    });
+  }
+
   private matches(row: Row): boolean {
     return this.filters.every(f => {
-      if ("values" in f) return f.values.includes(row[f.column]);
+      const value = this.resolveColumnValue(row, f.column);
+      if ("values" in f) return f.values.includes(value);
       if ("ilike" in f) {
-        const value = row[f.column];
         if (typeof value !== "string") return false;
         // PostgREST convertit tout `*` en `%` dans `ilike` (REG-10).
         const regexPattern = f.ilike
@@ -227,13 +372,12 @@ class FakeQuery implements PromiseLike<QueryResult> {
         return new RegExp(`^${regexPattern}$`, "i").test(value);
       }
       if ("lt" in f) {
-        const value = row[f.column];
         if (typeof value === "string" && typeof f.lt === "string") return value < f.lt;
         if (typeof value === "number" && typeof f.lt === "number") return value < f.lt;
         return false;
       }
-      if ("not" in f) return f.not === null ? row[f.column] != null : row[f.column] !== f.not;
-      return row[f.column] === f.value;
+      if ("not" in f) return f.not === null ? value != null : value !== f.not;
+      return value === f.value;
     });
   }
 
@@ -337,7 +481,13 @@ class FakeQuery implements PromiseLike<QueryResult> {
     }
 
     const source = this.db.staleReads[this.table] ?? rows;
-    const found = source.filter(r => this.matches(r)).map(r => ({ ...r }));
+    const matched = source.filter(r => this.matches(r));
+    const hydrated: Row[] = [];
+    for (const row of matched) {
+      const next = this.hydrateRow(row);
+      if (next !== null) hydrated.push(next);
+    }
+    const found = this.sortRows(hydrated);
     this.db.reads.push({ table: this.table, counting: this.counting, filters: [...this.filters] });
     if (this.counting) return { data: null, error: null, count: found.length };
     return { data: this.max === null ? found : found.slice(0, this.max), error: null };
