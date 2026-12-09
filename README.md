@@ -36,10 +36,10 @@ Use a separate Discord development application and test server. Never connect a 
 ### Prerequisites
 
 - Docker with Docker Compose for the local Supabase stack.
-- Node.js 22.12 or a newer version compatible with the lockfile. The current CI uses Node.js 22.
+- Node.js 26 LTS or a newer version compatible with the lockfile. The current CI uses Node.js 26.
 - npm and Make.
 
-Both the bot and web Dockerfiles use Node.js 22, the lockfile (`npm ci`) and non-root production runner stages. Use the native workspace commands below for local development.
+Both the bot and web Dockerfiles use Node.js 26, the lockfile (`npm ci`) and non-root production runner stages. Use the native workspace commands below for local development.
 
 ### Initialize a new local environment
 
