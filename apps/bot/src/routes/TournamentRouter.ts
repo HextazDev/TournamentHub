@@ -96,6 +96,33 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
     if (!org) {
       return res.status(404).json({ error: "Organization not found" });
     }
+    const requestedChannels: string[] = [];
+    if (typeof discord_registration_channel_id === "string") {
+      requestedChannels.push(discord_registration_channel_id);
+    }
+    if (typeof discord_announcement_channel_id === "string") {
+      requestedChannels.push(discord_announcement_channel_id);
+    }
+    if (checkin_mode !== "DISABLED" && typeof discord_checkin_channel_id === "string") {
+      requestedChannels.push(discord_checkin_channel_id);
+    }
+    if (requestedChannels.length > 0) {
+      const discordId = req.adminCheck?.discordId ?? (req.headers["x-discord-user-id"] as string | undefined);
+      const targetDiscordGuildId = org.discordEnabled ? org.discordGuildId : null;
+      if (!discordId || !req.app.locals.discordClient || !targetDiscordGuildId) {
+        return res.status(403).json({ error: "Access denied: missing Discord client or user", code: "CHANNEL_NOT_ACCESSIBLE" });
+      }
+      const channelCheck = await ChannelAccessService.validateChannelAccess({
+        client: req.app.locals.discordClient,
+        guildId: targetDiscordGuildId,
+        discordId,
+        channelIds: requestedChannels,
+      });
+      if (!channelCheck.ok) {
+        return res.status(403).json({ error: channelCheck.error, code: channelCheck.code ?? "CHANNEL_NOT_ACCESSIBLE" });
+      }
+    }
+
     // AUD-DAT-03 : n'hériter des salons/rôles Discord par défaut que si l'intégration DISCORD est active.
     const discordCfg = org.discordEnabled ? org.discordConfig : {};
     const initialDiscordConfig = mergeTournamentDiscordConfig(
@@ -108,8 +135,10 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
           discord_announcement_channel_id ||
           (typeof discordCfg.announcement_channel_id === "string" ? discordCfg.announcement_channel_id : null),
         checkin_channel_id:
-          discord_checkin_channel_id ||
-          (typeof discordCfg.checkin_channel_id === "string" ? discordCfg.checkin_channel_id : null),
+          checkin_mode === "DISABLED"
+            ? null
+            : discord_checkin_channel_id ||
+              (typeof discordCfg.checkin_channel_id === "string" ? discordCfg.checkin_channel_id : null),
         captain_role_id:
           discord_captain_role_id ||
           (typeof discordCfg.captain_role_id === "string" ? discordCfg.captain_role_id : null),

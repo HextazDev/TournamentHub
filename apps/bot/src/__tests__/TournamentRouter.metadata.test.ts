@@ -39,10 +39,12 @@ import {
   CreateTournamentSchema,
   UpdateTournamentSettingsSchema,
   checkRosterMinimum,
+  getRequiredTeamSize,
 } from "@hub/shared";
 import type { AdminCheck } from "../middleware/auth";
 import { tournamentRouter } from "../routes/TournamentRouter";
 import { playerRouter } from "../routes/PlayerRouter";
+import { verifyTeamRosterForCheckin } from "../services/RosterCheckinService";
 import { callRoute } from "./helpers/route";
 
 const ORG_A = "org-a";
@@ -342,19 +344,71 @@ describe("TRN-01 / TRN-02 / SEC-01 : Routes TournamentRouter (création et param
   });
 
   it("TRN-02 : PUT /api/tournaments/:id/settings rejette en 400 sans écriture une métadonnée invalide", async () => {
+    for (const badBody of [
+      { match_format_summary: "   " },
+      { game_type: "   " },
+      { team_size: 0 },
+      { team_size: 21 },
+      { platform: "ATARI" },
+      { participation_mode: "DUO" },
+      { start_at: "not-a-date" },
+    ]) {
+      const out = await callRoute(tournamentRouter, {
+        method: "PUT",
+        path: `/${T_A}/settings`,
+        adminCheck: ownerA,
+        body: badBody,
+      });
+      expect(out.status).toBe(400);
+    }
+    expect(db.current?.writes).toEqual([]);
+  });
+
+  it("TRN-01 : PUT /api/tournaments/:id/settings force team_size = null si FFA et team_size sont envoyés ensemble", async () => {
     const out = await callRoute(tournamentRouter, {
       method: "PUT",
       path: `/${T_A}/settings`,
       adminCheck: ownerA,
-      body: { match_format_summary: "   " },
+      body: { participation_mode: "FFA", team_size: 4 },
     });
-    expect(out.status).toBe(400);
+    expect(out.status).toBe(200);
+    expect(out.body).toMatchObject({ participation_mode: "FFA", team_size: null });
+  });
+
+  it("AUD-SEC-01 : POST /api/tournaments rejette une date invalide en 400 et un salon Discord inaccessible en 403", async () => {
+    const badDate = await callRoute(tournamentRouter, {
+      method: "POST",
+      path: "/",
+      adminCheck: ownerA,
+      body: { organization_id: ORG_A, name: "Bad Date Cup", start_at: "not-a-date" },
+    });
+    expect(badDate.status).toBe(400);
+
+    const blankDate = CreateTournamentSchema.parse({ name: "Blank Date Cup", start_at: "   " });
+    expect(blankDate.start_at).toBeNull();
+
+    const blockedChannel = await callRoute(tournamentRouter, {
+      method: "POST",
+      path: "/",
+      adminCheck: ownerA,
+      body: {
+        organization_id: ORG_A,
+        name: "Channel Cup",
+        discord_registration_channel_id: "123456789012345678",
+      },
+    });
+    expect(blockedChannel.status).toBe(403);
+    expect(blockedChannel.body).toMatchObject({ code: "CHANNEL_NOT_ACCESSIBLE" });
     expect(db.current?.writes).toEqual([]);
   });
 });
 
 describe("CHK-06 : Garde-fou taille minimale d'équipe au check-in (remplaçants autorisés)", () => {
-  it("checkRosterMinimum (fonction pure) bloque si < team_size, accepte >= team_size, ignore FFA et null", () => {
+  it("getRequiredTeamSize & checkRosterMinimum (fonctions pures) bloquent si < team_size, acceptent >= team_size, ignorent FFA et null", () => {
+    expect(getRequiredTeamSize({ participation_mode: "TEAM", team_size: 4 })).toBe(4);
+    expect(getRequiredTeamSize({ participation_mode: "FFA", team_size: 4 })).toBeNull();
+    expect(getRequiredTeamSize({ participation_mode: "TEAM", team_size: null })).toBeNull();
+
     expect(checkRosterMinimum({ participation_mode: "TEAM", team_size: 4 }, 3)).toEqual({
       ok: false,
       required: 4,
@@ -366,6 +420,32 @@ describe("CHK-06 : Garde-fou taille minimale d'équipe au check-in (remplaçants
     // FFA ou team_size null : aucun blocage
     expect(checkRosterMinimum({ participation_mode: "FFA", team_size: 4 }, 1)).toEqual({ ok: true });
     expect(checkRosterMinimum({ participation_mode: "TEAM", team_size: null }, 1)).toEqual({ ok: true });
+  });
+
+  it("verifyTeamRosterForCheckin (service partagé Web & Discord) court-circuite FFA/null, vérifie < / = / > et propage les erreurs DB", async () => {
+    seed({ participation_mode: "FFA", team_size: 4 }, 0);
+    const ffaRes = await verifyTeamRosterForCheckin({ participation_mode: "FFA", team_size: 4 }, TEAM_1);
+    expect(ffaRes).toEqual({ ok: true });
+    expect(db.current?.reads).toEqual([]);
+
+    seed({ participation_mode: "TEAM", team_size: 4 }, 3);
+    expect(await verifyTeamRosterForCheckin({ participation_mode: "TEAM", team_size: 4 }, TEAM_1)).toEqual({
+      ok: false,
+      required: 4,
+      current: 3,
+    });
+
+    seed({ participation_mode: "TEAM", team_size: 4 }, 4);
+    expect(await verifyTeamRosterForCheckin({ participation_mode: "TEAM", team_size: 4 }, TEAM_1)).toEqual({
+      ok: true,
+    });
+
+    seed({ participation_mode: "TEAM", team_size: 4 }, 2);
+    db.current!.tableErrors.team_members = { code: "XX000", message: "db failure" };
+    await expect(verifyTeamRosterForCheckin({ participation_mode: "TEAM", team_size: 4 }, TEAM_1)).rejects.toEqual({
+      code: "XX000",
+      message: "db failure",
+    });
   });
 
   it("POST /api/player/tournaments/:id/checkin refuse en 400 ROSTER_TOO_SMALL si membres < team_size", async () => {
@@ -383,29 +463,44 @@ describe("CHK-06 : Garde-fou taille minimale d'équipe au check-in (remplaçants
     expect(db.current?.tables.teams?.[0]?.is_checked_in).toBe(false);
   });
 
-  it("POST /api/player/tournaments/:id/checkin accepte si membres >= team_size (y compris avec remplaçants)", async () => {
-    seed({ participation_mode: "TEAM", team_size: 4 }, 6);
+  it("POST /api/player/tournaments/:id/checkin accepte à la borne exacte (membres === team_size) et avec remplaçants (> team_size)", async () => {
+    seed({ participation_mode: "TEAM", team_size: 4 }, 4);
 
-    const out = await callRoute(playerRouter, {
+    const exact = await callRoute(playerRouter, {
       method: "POST",
       path: `/tournaments/${T_A}/checkin`,
       headers: { "x-discord-user-id": CAPTAIN_ID },
     });
+    expect(exact.status).toBe(200);
+    expect(db.current?.tables.teams?.[0]?.is_checked_in).toBe(true);
 
-    expect(out.status).toBe(200);
+    seed({ participation_mode: "TEAM", team_size: 4 }, 6);
+    const withSubs = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/tournaments/${T_A}/checkin`,
+      headers: { "x-discord-user-id": CAPTAIN_ID },
+    });
+    expect(withSubs.status).toBe(200);
     expect(db.current?.tables.teams?.[0]?.is_checked_in).toBe(true);
   });
 
-  it("POST /api/player/tournaments/:id/checkin accepte en mode FFA ou sans team_size", async () => {
+  it("POST /api/player/tournaments/:id/checkin accepte en mode FFA et en mode TEAM sans team_size", async () => {
     seed({ participation_mode: "FFA", team_size: null }, 1);
-
-    const out = await callRoute(playerRouter, {
+    const ffaOut = await callRoute(playerRouter, {
       method: "POST",
       path: `/tournaments/${T_A}/checkin`,
       headers: { "x-discord-user-id": CAPTAIN_ID },
     });
+    expect(ffaOut.status).toBe(200);
+    expect(db.current?.tables.teams?.[0]?.is_checked_in).toBe(true);
 
-    expect(out.status).toBe(200);
+    seed({ participation_mode: "TEAM", team_size: null }, 1);
+    const teamFlexibleOut = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/tournaments/${T_A}/checkin`,
+      headers: { "x-discord-user-id": CAPTAIN_ID },
+    });
+    expect(teamFlexibleOut.status).toBe(200);
     expect(db.current?.tables.teams?.[0]?.is_checked_in).toBe(true);
   });
 });

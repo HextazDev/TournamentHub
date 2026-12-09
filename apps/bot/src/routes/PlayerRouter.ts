@@ -2,12 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { Router, type Request } from "express";
 import {
   canPerform,
-  checkRosterMinimum,
   MAX_FAKE_TEAMS,
   WebRegisterTeamSchema,
   WebReportScoreSchema,
   type IntegrationWarning,
-  type ParticipationMode,
 } from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import { sendServerError } from "../utils/serverError";
@@ -15,6 +13,7 @@ import { IntegrationBus } from "../services/IntegrationBus";
 import { LeaderboardService } from "../services/LeaderboardService";
 import { ScoreService, type MatchCompletionSource } from "../services/ScoreService";
 import { resolveMemberAccess, type DiscordClientLike } from "../services/MemberAccessService";
+import { verifyTeamRosterForCheckin } from "../services/RosterCheckinService";
 import { isCheckinWindowOpen } from "../utils/manualTeamCheckin";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
 
@@ -385,24 +384,14 @@ playerRouter.post("/tournaments/:tournamentId/checkin", async (req, res) => {
     }
 
     // CHK-06 (#20) : en mode TEAM avec taille minimale définie, bloquer le check-in si l'effectif est incomplet (remplaçants autorisés au-delà).
-    const participationMode: ParticipationMode = tRow.participation_mode === "FFA" ? "FFA" : "TEAM";
-    const teamSize = typeof tRow.team_size === "number" ? tRow.team_size : null;
-    if (participationMode !== "FFA" && teamSize !== null && teamSize >= 1) {
-      const { count: memberCount, error: memberCountErr } = await supabase
-        .from("team_members")
-        .select("id", { count: "exact", head: true })
-        .eq("team_id", teamRow.id);
-      if (memberCountErr) throw memberCountErr;
-
-      const rosterCheck = checkRosterMinimum({ participation_mode: participationMode, team_size: teamSize }, memberCount ?? 0);
-      if (!rosterCheck.ok) {
-        return res.status(400).json({
-          error: `Effectif incomplet : ${rosterCheck.current}/${rosterCheck.required} joueurs minimum requis pour le check-in.`,
-          code: "ROSTER_TOO_SMALL",
-          required: rosterCheck.required,
-          current: rosterCheck.current,
-        });
-      }
+    const rosterCheck = await verifyTeamRosterForCheckin(tRow, teamRow.id);
+    if (!rosterCheck.ok) {
+      return res.status(400).json({
+        error: `Effectif incomplet : ${rosterCheck.current}/${rosterCheck.required} joueurs minimum requis pour le check-in.`,
+        code: "ROSTER_TOO_SMALL",
+        required: rosterCheck.required,
+        current: rosterCheck.current,
+      });
     }
 
     const { error: updateErr } = await supabase

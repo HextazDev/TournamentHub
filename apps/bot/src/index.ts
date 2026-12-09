@@ -17,7 +17,7 @@ import {
 import { invalidateGuildAccess, invalidateMemberAccess } from "./services/MemberAccessService";
 import { resolveOrganization, runWithRequestTenantCache } from "./utils/tenant";
 import { supabase } from "./lib/supabase";
-import { checkRosterMinimum } from "@hub/shared";
+import { verifyTeamRosterForCheckin } from "./services/RosterCheckinService";
 import { tBot, getGuildLanguage } from "./i18n";
 import { SchedulerService } from "./services/SchedulerService";
 import { SchedulerRecovery } from "./services/SchedulerRecovery";
@@ -333,35 +333,24 @@ const bootstrap = async () => {
             }
 
             // CHK-06 (#20) : en mode TEAM avec taille minimale définie, bloquer le check-in si l'effectif est incomplet.
-            const participationMode = currentTournament.participation_mode === "FFA" ? "FFA" : "TEAM";
-            const teamSize = typeof currentTournament.team_size === "number" ? currentTournament.team_size : null;
-            if (participationMode !== "FFA" && teamSize !== null && teamSize >= 1) {
-              const { count: memberCount, error: memberCountErr } = await supabase
-                .from("team_members")
-                .select("id", { count: "exact", head: true })
-                .eq("team_id", team.id);
-
-              if (memberCountErr) {
-                logger.error("Failed to count team members during check-in:", memberCountErr);
-                return interaction.reply({
-                  content: tBot(lang, "checkin.dbError"),
-                  ephemeral: true,
-                });
-              }
-
-              const rosterCheck = checkRosterMinimum(
-                { participation_mode: participationMode, team_size: teamSize },
-                memberCount ?? 0,
-              );
-              if (!rosterCheck.ok) {
-                return interaction.reply({
-                  content: tBot(lang, "checkin.rosterTooSmall", {
-                    current: rosterCheck.current,
-                    required: rosterCheck.required,
-                  }),
-                  ephemeral: true,
-                });
-              }
+            let rosterCheck;
+            try {
+              rosterCheck = await verifyTeamRosterForCheckin(currentTournament, team.id);
+            } catch (memberCountErr) {
+              logger.error("Failed to count team members during check-in:", memberCountErr);
+              return interaction.reply({
+                content: tBot(lang, "checkin.dbError"),
+                ephemeral: true,
+              });
+            }
+            if (!rosterCheck.ok) {
+              return interaction.reply({
+                content: tBot(lang, "checkin.rosterTooSmall", {
+                  current: rosterCheck.current,
+                  required: rosterCheck.required,
+                }),
+                ephemeral: true,
+              });
             }
 
             const { error: updateError } = await supabase

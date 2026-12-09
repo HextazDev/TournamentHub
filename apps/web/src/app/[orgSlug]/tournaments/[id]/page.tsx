@@ -110,6 +110,8 @@ export default async function PublicTournamentOverview({
         status={tournament.status}
         isRegistrationOpen={Boolean(tournament.is_registration_open)}
         canCheckinNow={canCheckinNow}
+        participationMode={tournament.participation_mode ?? "TEAM"}
+        teamSize={tournament.team_size ?? null}
         viewerDiscordId={viewer.discordId}
         captainTeam={
           captainTeamRow

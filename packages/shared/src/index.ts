@@ -54,6 +54,19 @@ export const MatchFormatSummarySchema = z
   )
   .refine((value) => !CONTROL_CHAR_REGEX.test(value), "Le résumé du format contient des caractères invalides");
 
+export const WEB_TEAM_MEMBERS_MAX = TEAM_SIZE_MAX + 5;
+
+/**
+ * CHK-06 (#20) : Retourne la taille minimale requise au check-in, ou `null` si aucun minimum ne s'applique
+ * (mode `FFA` ou `team_size` non défini). Source unique pour éviter la duplication des gardes côté bot.
+ */
+export function getRequiredTeamSize(
+  tournament: { participation_mode?: ParticipationMode | null; team_size?: number | null },
+): number | null {
+  if (tournament.participation_mode === "FFA") return null;
+  return typeof tournament.team_size === "number" && tournament.team_size >= TEAM_SIZE_MIN ? tournament.team_size : null;
+}
+
 /**
  * CHK-06 (#20) : Vérifie si le roster d'une équipe atteint le minimum requis pour le check-in.
  * En mode FFA ou sans `team_size` défini, aucun minimum n'est imposé ; les remplaçants au-delà restent autorisés.
@@ -62,10 +75,10 @@ export function checkRosterMinimum(
   tournament: { participation_mode?: ParticipationMode | null; team_size?: number | null },
   memberCount: number,
 ): { ok: true } | { ok: false; required: number; current: number } {
-  if (tournament.participation_mode === "FFA") return { ok: true };
-  if (typeof tournament.team_size !== "number" || tournament.team_size < 1) return { ok: true };
-  if (memberCount < tournament.team_size) {
-    return { ok: false, required: tournament.team_size, current: memberCount };
+  const required = getRequiredTeamSize(tournament);
+  if (required === null) return { ok: true };
+  if (memberCount < required) {
+    return { ok: false, required, current: memberCount };
   }
   return { ok: true };
 }
@@ -658,6 +671,11 @@ export const CreateInviteSchema = z
 
 export const AcceptInviteSchema = z.object({ token: z.string().trim().min(32).max(128) });
 
+const NullableDateInput = z
+  .union([z.string(), z.null()])
+  .transform((value) => (typeof value === "string" && value.trim().length > 0 ? value.trim() : null))
+  .refine((value) => value === null || !Number.isNaN(Date.parse(value)), "Date invalide (format ISO attendu)");
+
 // Common Zod Schemas
 export const CreateTournamentSchema = z
   .object({
@@ -671,9 +689,9 @@ export const CreateTournamentSchema = z
     match_format_summary: MatchFormatSummarySchema.nullable().optional(),
     language: LocaleSchema.optional(),
     checkin_mode: CheckinModeSchema.default("ENABLED"),
-    start_at: z.string().optional().nullable(),
-    checkin_start_at: z.string().optional().nullable(),
-    checkin_end_at: z.string().optional().nullable(),
+    start_at: NullableDateInput.optional(),
+    checkin_start_at: NullableDateInput.optional(),
+    checkin_end_at: NullableDateInput.optional(),
     discord_registration_channel_id: NullableSnowflake.optional(),
     discord_announcement_channel_id: NullableSnowflake.optional(),
     discord_checkin_channel_id: NullableSnowflake.optional(),
@@ -686,10 +704,6 @@ export const CreateTournamentSchema = z
     match_format_summary: data.match_format_summary ?? null,
   }));
 export type CreateTournamentInput = z.infer<typeof CreateTournamentSchema>;
-
-const NullableDateInput = z
-  .union([z.string(), z.null()])
-  .transform((value) => (typeof value === "string" && value.trim().length > 0 ? value : null));
 
 /** Corps validé à la frontière de PUT /api/tournaments/:id/settings (AUD-DAT-01) : seuls les champs fournis sont modifiés. */
 export const UpdateTournamentSettingsSchema = z.object({
@@ -709,7 +723,6 @@ export const UpdateTournamentSettingsSchema = z.object({
   discord_to_role_id: NullableSnowflake.optional(),
   language: LocaleSchema.optional(),
 });
-export const UpdateTournamentSchema = UpdateTournamentSettingsSchema;
 export type UpdateTournamentSettingsInput = z.infer<typeof UpdateTournamentSettingsSchema>;
 
 /** Code ami Nintendo Switch : même format que l'inscription Discord (RegistrationService), normalisé en majuscules. */
@@ -754,7 +767,7 @@ export const WebRegisterTeamSchema = z.object({
         friend_code: FriendCodeSchema,
       }),
     )
-    .max(9)
+    .max(WEB_TEAM_MEMBERS_MAX)
     .default([]),
 });
 export type WebRegisterTeamInput = z.infer<typeof WebRegisterTeamSchema>;

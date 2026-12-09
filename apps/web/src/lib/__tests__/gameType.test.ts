@@ -42,8 +42,9 @@ describe("formatPlatform (#20) : libellés plateforme rétrocompatibles", () => 
     expect(formatPlatform(undefined, "en")).toBe("Cross-platform");
   });
 
-  it("formate chaque plateforme supportée", () => {
+  it("formate chaque plateforme supportée (y compris avec espaces périphériques)", () => {
     expect(formatPlatform("PC", "fr")).toBe("PC");
+    expect(formatPlatform("  pc  ", "fr")).toBe("PC");
     expect(formatPlatform("SWITCH", "fr")).toBe("Nintendo Switch");
     expect(formatPlatform("PLAYSTATION", "en")).toBe("PlayStation");
     expect(formatPlatform("XBOX", "en")).toBe("Xbox");

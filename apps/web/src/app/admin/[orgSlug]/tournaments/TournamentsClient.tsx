@@ -1,27 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Plus, Trophy, AlertTriangle, Loader2, Trash2, Settings, Gamepad2, Monitor, Users } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { botApiFetch } from '@/utils/api';
 import { useToast } from "@/context/ToastContext";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { CompetitiveMetadataFields } from "@/components/admin/CompetitiveMetadataFields";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
 import { formatGameType, formatPlatform, formatTeamSizeBadge } from "@/lib/gameType";
 import {
-  GAME_TYPE_MAX_LENGTH,
-  KNOWN_GAME_TYPES,
-  MATCH_FORMAT_SUMMARY_MAX_LENGTH,
-  TEAM_SIZE_MAX,
-  TEAM_SIZE_MIN,
-  TOURNAMENT_PLATFORMS,
-  type ParticipationMode,
-  type Tournament,
-  type TournamentPlatform,
-} from "@hub/shared";
-
-const CUSTOM_GAME_OPTION = "__CUSTOM__";
+  buildCreateTournamentFormSchema,
+  defaultCompetitiveMetadataValues,
+  toCompetitiveMetadataPayload,
+  type CreateTournamentFormValues,
+} from "@/lib/competitiveMetadataForm";
+import type { Tournament } from "@hub/shared";
 
 interface TournamentsClientProps {
   guildId: string;
@@ -41,26 +38,33 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
   const [tournamentToDelete, setTournamentToDelete] = useState<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [gamePreset, setGamePreset] = useState<string>("GENERIC");
-  const [customGame, setCustomGame] = useState("");
-  const [participationMode, setParticipationMode] = useState<ParticipationMode>("TEAM");
-  const [teamSizeInput, setTeamSizeInput] = useState("");
-  const [platform, setPlatform] = useState<TournamentPlatform>("CROSSPLAY");
-  const [matchFormatSummary, setMatchFormatSummary] = useState("");
-  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const formSchema = useMemo(() => buildCreateTournamentFormSchema(t), [t]);
+  const defaultValues = useMemo<CreateTournamentFormValues>(
+    () => ({
+      name: "",
+      description: "",
+      ...defaultCompetitiveMetadataValues(),
+    }),
+    [],
+  );
 
-  const resetForm = () => {
-    setName("");
-    setDescription("");
-    setGamePreset("GENERIC");
-    setCustomGame("");
-    setParticipationMode("TEAM");
-    setTeamSizeInput("");
-    setPlatform("CROSSPLAY");
-    setMatchFormatSummary("");
-    setFormErrors({});
+  const {
+    register,
+    handleSubmit,
+    control,
+    reset,
+    formState: { errors },
+  } = useForm<CreateTournamentFormValues>({
+    resolver: zodResolver(formSchema),
+    defaultValues,
+  });
+
+  const selectedGamePreset = useWatch({ control, name: "game_preset" });
+  const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
+
+  const closeAndResetModal = () => {
+    setShowCreateModal(false);
+    reset(defaultValues);
   };
 
   const handleDelete = async () => {
@@ -87,42 +91,7 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
     }
   };
 
-  const onSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const nextErrors: Record<string, string> = {};
-
-    const trimmedName = name.trim();
-    if (trimmedName.length < 3) {
-      nextErrors.name = t("adminTournaments.nameMinError");
-    }
-
-    const resolvedGameType = gamePreset === CUSTOM_GAME_OPTION ? customGame.trim() : gamePreset;
-    if (gamePreset === CUSTOM_GAME_OPTION) {
-      if (resolvedGameType.length === 0) {
-        nextErrors.customGame = t("adminTournaments.customGameRequired");
-      } else if (resolvedGameType.length > GAME_TYPE_MAX_LENGTH) {
-        nextErrors.customGame = t("adminTournaments.customGameTooLong");
-      }
-    }
-
-    let resolvedTeamSize: number | null = null;
-    if (participationMode === "TEAM" && teamSizeInput.trim().length > 0) {
-      const parsedSize = Number(teamSizeInput.trim());
-      if (!Number.isInteger(parsedSize) || parsedSize < TEAM_SIZE_MIN || parsedSize > TEAM_SIZE_MAX) {
-        nextErrors.teamSize = t("adminTournaments.teamSizeInvalid");
-      } else {
-        resolvedTeamSize = parsedSize;
-      }
-    }
-
-    const trimmedSummary = matchFormatSummary.trim();
-    if (trimmedSummary.length > MATCH_FORMAT_SUMMARY_MAX_LENGTH) {
-      nextErrors.matchFormatSummary = t("adminTournaments.matchFormatTooLong");
-    }
-
-    setFormErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
-
+  const onSubmit = async (data: CreateTournamentFormValues) => {
     setCreating(true);
     try {
       const res = await botApiFetch('/api/tournaments', {
@@ -130,13 +99,9 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           guildId,
-          name: trimmedName,
-          description: description.trim() || null,
-          game_type: resolvedGameType,
-          participation_mode: participationMode,
-          team_size: participationMode === "FFA" ? null : resolvedTeamSize,
-          platform,
-          match_format_summary: trimmedSummary.length > 0 ? trimmedSummary : null,
+          name: data.name.trim(),
+          description: data.description.trim() || null,
+          ...toCompetitiveMetadataPayload(data),
         }),
       });
 
@@ -146,8 +111,7 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
 
       const created = await res.json();
 
-      setShowCreateModal(false);
-      resetForm();
+      closeAndResetModal();
       toast.success(t("adminTournaments.createdSuccess"));
       router.push(`/admin/${guildId}/tournaments/${created.id}`);
     } catch (err: unknown) {
@@ -266,17 +230,14 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
               <h2 className="text-xl font-bold text-white">{t("adminTournaments.newEditionModal")}</h2>
               <button
                 type="button"
-                onClick={() => {
-                  setShowCreateModal(false);
-                  resetForm();
-                }}
+                onClick={closeAndResetModal}
                 className="text-slate-400 hover:text-white"
               >
                 ✕
               </button>
             </div>
 
-            <form onSubmit={onSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
               <div>
                 <label htmlFor="create-tournament-name" className="block text-sm font-medium text-slate-300 mb-1">
                   {t("adminTournaments.tournamentNameLabel")} <span className="text-red-500">*</span>
@@ -284,129 +245,22 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
                 <input
                   id="create-tournament-name"
                   type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  maxLength={100}
+                  {...register("name")}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
                   placeholder={t("adminTournaments.namePlaceholder")}
                 />
-                {formErrors.name && <p className="text-red-400 text-xs mt-1">{formErrors.name}</p>}
+                {errors.name && <p className="text-red-400 text-xs mt-1">{errors.name.message}</p>}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="create-tournament-game" className="block text-sm font-medium text-slate-300 mb-1">
-                    {t("adminTournaments.gameLabel")}
-                  </label>
-                  <select
-                    id="create-tournament-game"
-                    value={gamePreset}
-                    onChange={(e) => setGamePreset(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-blue-500"
-                  >
-                    {KNOWN_GAME_TYPES.map((code) => (
-                      <option key={code} value={code}>
-                        {formatGameType(code, locale)}
-                      </option>
-                    ))}
-                    <option value={CUSTOM_GAME_OPTION}>{t("adminTournaments.customGameOption")}</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="create-tournament-platform" className="block text-sm font-medium text-slate-300 mb-1">
-                    {t("adminTournaments.platformLabel")}
-                  </label>
-                  <select
-                    id="create-tournament-platform"
-                    value={platform}
-                    onChange={(e) => setPlatform(e.target.value as TournamentPlatform)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-blue-500"
-                  >
-                    {TOURNAMENT_PLATFORMS.map((plat) => (
-                      <option key={plat} value={plat}>
-                        {formatPlatform(plat, locale)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {gamePreset === CUSTOM_GAME_OPTION && (
-                <div>
-                  <label htmlFor="create-tournament-custom-game" className="block text-sm font-medium text-slate-300 mb-1">
-                    {t("adminTournaments.customGameOption")} <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    id="create-tournament-custom-game"
-                    type="text"
-                    maxLength={GAME_TYPE_MAX_LENGTH}
-                    value={customGame}
-                    onChange={(e) => setCustomGame(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
-                    placeholder={t("adminTournaments.customGamePlaceholder")}
-                  />
-                  {formErrors.customGame && <p className="text-red-400 text-xs mt-1">{formErrors.customGame}</p>}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="create-tournament-mode" className="block text-sm font-medium text-slate-300 mb-1">
-                    {t("adminTournaments.participationModeLabel")}
-                  </label>
-                  <select
-                    id="create-tournament-mode"
-                    value={participationMode}
-                    onChange={(e) => setParticipationMode(e.target.value as ParticipationMode)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none focus:border-blue-500"
-                  >
-                    <option value="TEAM">{t("adminTournaments.participationModeTeam")}</option>
-                    <option value="FFA">{t("adminTournaments.participationModeFfa")}</option>
-                  </select>
-                </div>
-
-                {participationMode === "TEAM" && (
-                  <div>
-                    <label htmlFor="create-tournament-team-size" className="block text-sm font-medium text-slate-300 mb-1">
-                      {t("adminTournaments.teamSizeLabel")}
-                    </label>
-                    <input
-                      id="create-tournament-team-size"
-                      type="number"
-                      min={TEAM_SIZE_MIN}
-                      max={TEAM_SIZE_MAX}
-                      step={1}
-                      value={teamSizeInput}
-                      onChange={(e) => setTeamSizeInput(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
-                      placeholder={t("adminTournaments.teamSizePlaceholder")}
-                    />
-                    {formErrors.teamSize && <p className="text-red-400 text-xs mt-1">{formErrors.teamSize}</p>}
-                  </div>
-                )}
-              </div>
-
-              {participationMode === "TEAM" && (
-                <p className="text-xs text-slate-400 -mt-2">{t("adminTournaments.teamSizeHelp")}</p>
-              )}
-
-              <div>
-                <label htmlFor="create-tournament-format-summary" className="block text-sm font-medium text-slate-300 mb-1">
-                  {t("adminTournaments.matchFormatLabel")}
-                </label>
-                <input
-                  id="create-tournament-format-summary"
-                  type="text"
-                  maxLength={MATCH_FORMAT_SUMMARY_MAX_LENGTH}
-                  value={matchFormatSummary}
-                  onChange={(e) => setMatchFormatSummary(e.target.value)}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500"
-                  placeholder={t("adminTournaments.matchFormatPlaceholder")}
-                />
-                {formErrors.matchFormatSummary && (
-                  <p className="text-red-400 text-xs mt-1">{formErrors.matchFormatSummary}</p>
-                )}
-              </div>
+              <CompetitiveMetadataFields
+                idPrefix="create-tournament"
+                register={register}
+                errors={errors}
+                selectedGamePreset={selectedGamePreset}
+                selectedParticipationMode={selectedParticipationMode}
+                variant="modal"
+              />
 
               <div>
                 <label htmlFor="create-tournament-desc" className="block text-sm font-medium text-slate-300 mb-1">
@@ -414,8 +268,7 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
                 </label>
                 <textarea
                   id="create-tournament-desc"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  {...register("description")}
                   className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-white outline-none focus:border-blue-500 h-24 resize-none"
                   placeholder={t("adminTournaments.descPlaceholder")}
                 />
@@ -429,10 +282,7 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
               <div className="flex gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowCreateModal(false);
-                    resetForm();
-                  }}
+                  onClick={closeAndResetModal}
                   className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2 rounded-xl font-medium transition-colors"
                 >
                   {t("common.cancel")}

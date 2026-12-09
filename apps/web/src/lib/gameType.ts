@@ -1,8 +1,13 @@
-import { KNOWN_GAME_TYPES, type ParticipationMode, type TournamentPlatform } from "@hub/shared";
+import {
+  KNOWN_GAME_TYPES,
+  type KnownGameType,
+  type ParticipationMode,
+  type TournamentPlatform,
+} from "@hub/shared";
 import { t } from "@/i18n";
 import type { Locale, TranslationKey } from "@/i18n/types";
 
-const KNOWN_GAME_LABELS: Readonly<Record<string, string>> = {
+const KNOWN_GAME_LABELS: Readonly<Record<Exclude<KnownGameType, "GENERIC">, string>> = {
   SPLATOON_3: "Splatoon 3",
   ROCKET_LEAGUE: "Rocket League",
   SMASH_BROS: "Super Smash Bros.",
@@ -13,6 +18,7 @@ const KNOWN_GAME_LABELS: Readonly<Record<string, string>> = {
   STREET_FIGHTER_6: "Street Fighter 6",
 };
 
+const KNOWN_GAME_LABEL_MAP: ReadonlyMap<string, string> = new Map(Object.entries(KNOWN_GAME_LABELS));
 const KNOWN_GAME_SET: ReadonlySet<string> = new Set(KNOWN_GAME_TYPES);
 
 const PLATFORM_KEYS: Readonly<Record<TournamentPlatform, TranslationKey>> = {
@@ -22,6 +28,8 @@ const PLATFORM_KEYS: Readonly<Record<TournamentPlatform, TranslationKey>> = {
   PLAYSTATION: "tournaments.platform_PLAYSTATION",
   XBOX: "tournaments.platform_XBOX",
 };
+
+const PLATFORM_KEY_MAP: ReadonlyMap<string, TranslationKey> = new Map(Object.entries(PLATFORM_KEYS));
 
 const SNAKE_CASE_ENUM = /^[A-Z0-9]+(?:_[A-Z0-9]+)+$/;
 
@@ -42,7 +50,7 @@ export function formatGameType(gameType: string | null | undefined, locale: Loca
     return t(locale, "tournaments.game");
   }
 
-  const known = KNOWN_GAME_LABELS[trimmed.toUpperCase()];
+  const known = KNOWN_GAME_LABEL_MAP.get(trimmed.toUpperCase());
   if (known) return known;
 
   if (SNAKE_CASE_ENUM.test(trimmed)) {
@@ -59,8 +67,9 @@ export function formatGameType(gameType: string | null | undefined, locale: Loca
  * Formate la plateforme d'un tournoi. Retombe sur « Multi-plateforme » / « Cross-platform » par défaut.
  */
 export function formatPlatform(platform: string | null | undefined, locale: Locale): string {
-  if (!platform) return t(locale, "tournaments.platform_CROSSPLAY");
-  const key = PLATFORM_KEYS[platform.toUpperCase() as TournamentPlatform];
+  const trimmed = platform?.trim();
+  if (!trimmed) return t(locale, "tournaments.platform_CROSSPLAY");
+  const key = PLATFORM_KEY_MAP.get(trimmed.toUpperCase());
   return t(locale, key ?? "tournaments.platform_CROSSPLAY");
 }
 
