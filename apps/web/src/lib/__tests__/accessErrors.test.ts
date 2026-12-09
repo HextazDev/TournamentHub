@@ -111,4 +111,34 @@ describe("translateBotProxyError : ne jamais exposer de HTML brut (ex. Cloudflar
       }),
     ).toEqual({ error: "Slug d'organisation invalide" });
   });
+
+  it("CHK-06 : traduit ROSTER_TOO_SMALL en FR et EN avec interpolation de current et required", () => {
+    expect(
+      translateBotProxyError({
+        status: 400,
+        isJson: true,
+        payload: { error: "Effectif incomplet", code: "ROSTER_TOO_SMALL", current: 2, required: 4 },
+        locale: "en",
+      }),
+    ).toEqual({
+      error: t("en", "botErrors.ROSTER_TOO_SMALL", { current: 2, required: 4 }),
+      code: "ROSTER_TOO_SMALL",
+      current: 2,
+      required: 4,
+    });
+
+    expect(
+      translateBotProxyError({
+        status: 400,
+        isJson: true,
+        payload: { error: "Effectif incomplet", code: "ROSTER_TOO_SMALL", current: 1, required: 5 },
+        locale: "fr",
+      }),
+    ).toEqual({
+      error: t("fr", "botErrors.ROSTER_TOO_SMALL", { current: 1, required: 5 }),
+      code: "ROSTER_TOO_SMALL",
+      current: 1,
+      required: 5,
+    });
+  });
 });

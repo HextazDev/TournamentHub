@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Clock, Loader2, Shield, Trophy, UserMinus, UserPlus, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, Loader2, Plus, Shield, Trash2, Trophy, UserMinus, UserPlus, XCircle } from "lucide-react";
+import { WEB_TEAM_MEMBERS_MAX, type ParticipationMode } from "@hub/shared";
 import { botApiFetch } from "@/utils/api";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { useToast } from "@/context/ToastContext";
@@ -24,11 +25,33 @@ export interface CaptainMatch {
   team2_score: number;
 }
 
+interface MemberDraft {
+  id: string;
+  ingame_name: string;
+  friend_code: string;
+}
+
+function buildInitialTeammates(
+  participationMode: ParticipationMode,
+  teamSize: number | null,
+  prefix: string,
+): MemberDraft[] {
+  if (participationMode === "FFA") return [];
+  const requiredTeammates = typeof teamSize === "number" && teamSize > 1 ? Math.min(teamSize - 1, WEB_TEAM_MEMBERS_MAX) : 0;
+  return Array.from({ length: requiredTeammates }, (_, idx) => ({
+    id: `${prefix}-${idx}`,
+    ingame_name: "",
+    friend_code: "",
+  }));
+}
+
 export function WebPlayerActions({
   tournamentId,
   status,
   isRegistrationOpen,
   canCheckinNow,
+  participationMode = "TEAM",
+  teamSize = null,
   viewerDiscordId,
   captainTeam,
   captainMatch,
@@ -37,6 +60,8 @@ export function WebPlayerActions({
   status: string;
   isRegistrationOpen: boolean;
   canCheckinNow: boolean;
+  participationMode?: ParticipationMode;
+  teamSize?: number | null;
   viewerDiscordId: string | null;
   captainTeam: CaptainTeamInfo | null;
   captainMatch: CaptainMatch | null;
@@ -45,9 +70,11 @@ export function WebPlayerActions({
   const { toast } = useToast();
   const router = useRouter();
 
+  const nextMemberId = useRef(0);
   const [teamName, setTeamName] = useState("");
   const [captainIngameName, setCaptainIngameName] = useState("");
   const [captainFriendCode, setCaptainFriendCode] = useState("");
+  const [members, setMembers] = useState<MemberDraft[]>(() => buildInitialTeammates(participationMode, teamSize, "init"));
   const [team1Score, setTeam1Score] = useState(0);
   const [team2Score, setTeam2Score] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -59,9 +86,30 @@ export function WebPlayerActions({
 
   if (!showRegistrationBlock && !showScoreBlock) return null;
 
+  const isTeamMode = participationMode !== "FFA";
+
+  const updateMember = (id: string, field: "ingame_name" | "friend_code", value: string) => {
+    setMembers((prev) => prev.map((member) => (member.id === id ? { ...member, [field]: value } : member)));
+  };
+
+  const addMemberRow = () => {
+    nextMemberId.current += 1;
+    const id = `added-${nextMemberId.current}`;
+    setMembers((prev) => (prev.length < WEB_TEAM_MEMBERS_MAX ? [...prev, { id, ingame_name: "", friend_code: "" }] : prev));
+  };
+
+  const removeMemberRow = (id: string) => {
+    setMembers((prev) => prev.filter((member) => member.id !== id));
+  };
+
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!teamName.trim() || !captainIngameName.trim() || !captainFriendCode.trim()) return;
+    const normalizedMembers = isTeamMode
+      ? members
+          .map((m) => ({ ingame_name: m.ingame_name.trim(), friend_code: m.friend_code.trim() }))
+          .filter((m) => m.ingame_name.length > 0 || m.friend_code.length > 0)
+      : [];
     setLoading(true);
     try {
       const res = await botApiFetch(`/api/player/tournaments/${tournamentId}/register`, {
@@ -71,7 +119,7 @@ export function WebPlayerActions({
           name: teamName.trim(),
           captain_ingame_name: captainIngameName.trim(),
           captain_friend_code: captainFriendCode.trim(),
-          members: [],
+          members: normalizedMembers,
         }),
       });
       if (!res.ok) {
@@ -81,6 +129,8 @@ export function WebPlayerActions({
       setTeamName("");
       setCaptainIngameName("");
       setCaptainFriendCode("");
+      nextMemberId.current += 1;
+      setMembers(buildInitialTeammates(participationMode, teamSize, `reset-${nextMemberId.current}`));
       router.refresh();
     } catch (err: unknown) {
       toast.error(t("feedback.genericError", { message: getErrorMessage(err) ?? t("common.unknown") }));
@@ -178,46 +228,111 @@ export function WebPlayerActions({
       {showRegistrationBlock && (
         <div className="space-y-4">
           {!captainTeam && isRegistrationOpen ? (
-            <form onSubmit={handleRegister} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <input
-                type="text"
-                required
-                minLength={1}
-                maxLength={32}
-                value={teamName}
-                onChange={(e) => setTeamName(e.target.value)}
-                placeholder={t("playerActions.teamNamePlaceholder")}
-                className="rounded-lg bg-slate-900 border border-slate-700 px-4 py-2.5 text-white focus:border-blue-500 focus:outline-none"
-              />
-              <input
-                type="text"
-                required
-                minLength={1}
-                maxLength={50}
-                value={captainIngameName}
-                onChange={(e) => setCaptainIngameName(e.target.value)}
-                placeholder={t("playerActions.captainIngameNamePlaceholder")}
-                className="rounded-lg bg-slate-900 border border-slate-700 px-4 py-2.5 text-white focus:border-blue-500 focus:outline-none"
-              />
-              <input
-                type="text"
-                required
-                pattern="[Ss][Ww]-\d{4}-\d{4}-\d{4}"
-                title={t("playerActions.captainFriendCodePlaceholder")}
-                maxLength={17}
-                value={captainFriendCode}
-                onChange={(e) => setCaptainFriendCode(e.target.value)}
-                placeholder={t("playerActions.captainFriendCodePlaceholder")}
-                className="rounded-lg bg-slate-900 border border-slate-700 px-4 py-2.5 text-white focus:border-blue-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={loading}
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white transition-colors disabled:opacity-50"
-              >
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-                {t("playerActions.registerButton")}
-              </button>
+            <form onSubmit={handleRegister} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  required
+                  minLength={1}
+                  maxLength={32}
+                  value={teamName}
+                  onChange={(e) => setTeamName(e.target.value)}
+                  placeholder={t("playerActions.teamNamePlaceholder")}
+                  className="rounded-lg bg-slate-900 border border-slate-700 px-4 py-2.5 text-white focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  required
+                  minLength={1}
+                  maxLength={50}
+                  value={captainIngameName}
+                  onChange={(e) => setCaptainIngameName(e.target.value)}
+                  placeholder={t("playerActions.captainIngameNamePlaceholder")}
+                  className="rounded-lg bg-slate-900 border border-slate-700 px-4 py-2.5 text-white focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  required
+                  pattern="[Ss][Ww]-\d{4}-\d{4}-\d{4}"
+                  title={t("playerActions.captainFriendCodePlaceholder")}
+                  maxLength={17}
+                  value={captainFriendCode}
+                  onChange={(e) => setCaptainFriendCode(e.target.value)}
+                  placeholder={t("playerActions.captainFriendCodePlaceholder")}
+                  className="rounded-lg bg-slate-900 border border-slate-700 px-4 py-2.5 text-white focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-500 px-5 py-2.5 text-sm font-semibold text-white transition-colors disabled:opacity-50"
+                >
+                  {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                  {t("playerActions.registerButton")}
+                </button>
+              </div>
+
+              {isTeamMode && (
+                <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-900/50 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold text-slate-200">{t("playerActions.teammatesSectionTitle")}</p>
+                      {typeof teamSize === "number" && teamSize >= 2 && (
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          {t("playerActions.teammatesRequiredHint", { size: teamSize })}
+                        </p>
+                      )}
+                    </div>
+                    {members.length < WEB_TEAM_MEMBERS_MAX && (
+                      <button
+                        type="button"
+                        onClick={addMemberRow}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {t("playerActions.addTeammateButton")}
+                      </button>
+                    )}
+                  </div>
+
+                  {members.length > 0 && (
+                    <div className="space-y-2">
+                      {members.map((member, index) => (
+                        <div key={member.id} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-center">
+                          <input
+                            type="text"
+                            required
+                            minLength={1}
+                            maxLength={50}
+                            value={member.ingame_name}
+                            onChange={(e) => updateMember(member.id, "ingame_name", e.target.value)}
+                            placeholder={t("playerActions.teammateIngameNamePlaceholder", { number: index + 2 })}
+                            className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            required
+                            pattern="[Ss][Ww]-\d{4}-\d{4}-\d{4}"
+                            title={t("playerActions.teammateFriendCodePlaceholder")}
+                            maxLength={17}
+                            value={member.friend_code}
+                            onChange={(e) => updateMember(member.id, "friend_code", e.target.value)}
+                            placeholder={t("playerActions.teammateFriendCodePlaceholder")}
+                            className="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeMemberRow(member.id)}
+                            title={t("playerActions.removeTeammateTitle")}
+                            className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-red-500/20 hover:border-red-500/40 hover:text-red-300 p-2 text-slate-400 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </form>
           ) : captainTeam ? (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/60 p-4 rounded-lg border border-slate-800">

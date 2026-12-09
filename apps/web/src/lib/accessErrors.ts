@@ -32,7 +32,7 @@ const DOMAIN_ERROR_CODES = [
   "GUILD_RIGHTS_REQUIRED", "INVALID_INVITE", "INVALID_STATUS", "INVALID_TRANSFER", "LAST_OWNER", "MATCH_ALREADY_REPORTED",
   "MATCH_CONTESTED", "MATCH_FINISHED", "MATCH_NOT_READY", "NO_NATIVE_MANAGER", "NO_PHASE", "NOT_CAPTAIN", "NOT_ENOUGH_TEAMS",
   "NOT_MATCH_PARTICIPANT", "NOT_OPPONENT", "NOT_WAITING_VALIDATION", "PRIVATE_TOURNAMENT", "QUOTA_EXCEEDED", "REGISTRATION_CLOSED",
-  "SCORE_MISMATCH", "SLUG_TAKEN", "TEAM_NOT_FOUND", "TOURNAMENT_FULL", "TOURNAMENT_NOT_ACTIVE", "TOURNAMENT_STARTED",
+  "ROSTER_TOO_SMALL", "SCORE_MISMATCH", "SLUG_TAKEN", "TEAM_NOT_FOUND", "TOURNAMENT_FULL", "TOURNAMENT_NOT_ACTIVE", "TOURNAMENT_STARTED",
   "UNCHECKED_TEAMS", "UNCHECKED_TEAMS_PLACED",
 ] as const;
 type DomainErrorCode = (typeof DOMAIN_ERROR_CODES)[number];
@@ -43,7 +43,12 @@ function isDomainErrorCode(code: unknown): code is DomainErrorCode {
 
 export function botDomainError(payload: unknown, locale: Locale): Record<string, unknown> | null {
   if (!payload || typeof payload !== "object" || !("code" in payload) || !isDomainErrorCode(payload.code)) return null;
-  return { ...payload, error: t(locale, `botErrors.${payload.code}`) };
+  const record = payload as Record<string, unknown>;
+  const vars: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value === "string" || typeof value === "number") vars[key] = value;
+  }
+  return { ...record, error: t(locale, `botErrors.${payload.code}`, vars) };
 }
 
 /**

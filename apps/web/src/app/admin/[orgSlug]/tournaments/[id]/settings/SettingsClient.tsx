@@ -1,22 +1,49 @@
 "use client";
 
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
 import { botApiFetch } from '@/utils/api';
 import { CheckinTimeManager } from "./CheckinTimeManager";
+import { CompetitiveMetadataFields } from "@/components/admin/CompetitiveMetadataFields";
 
 import dayjs from "dayjs";
-import { Save, CalendarDays, RefreshCw, MessageSquare, Shield, AlertTriangle } from "lucide-react";
-import { useState, useEffect } from "react";
+import { Save, CalendarDays, RefreshCw, MessageSquare, Shield, AlertTriangle, Gamepad2 } from "lucide-react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
 import { discordListQuery } from "@/lib/accessRules";
-import { isDiscordSnowflake, readTournamentDiscordConfig, type Tournament } from "@hub/shared";
+import {
+  competitiveMetadataBaseShape,
+  defaultCompetitiveMetadataValues,
+  toCompetitiveMetadataPayload,
+  validateCompetitiveMetadata,
+  type CompetitiveMetadataFormValues,
+} from "@/lib/competitiveMetadataForm";
+import {
+  isDiscordSnowflake,
+  readTournamentDiscordConfig,
+  type Tournament,
+} from "@hub/shared";
 
 interface DiscordOption {
   id: string;
   name: string;
 }
+
+type SettingsFormValues = CompetitiveMetadataFormValues & {
+  checkin_mode: string;
+  start_at: string;
+  checkin_start_at: string;
+  checkin_end_at: string;
+  discord_registration_channel_id: string;
+  discord_announcement_channel_id: string;
+  discord_checkin_channel_id: string;
+  discord_captain_role_id: string;
+  discord_to_role_id: string;
+  language: string;
+};
 
 interface SettingsClientProps {
   tournament: Tournament;
@@ -92,9 +119,35 @@ export function SettingsClient({
   }, [guildId, discordGuildId, discordEnabled, tournament.id, t]);
 
   const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+  const settingsSchema = useMemo(
+    () =>
+      z
+        .object({
+          ...competitiveMetadataBaseShape,
+          checkin_mode: z.string(),
+          start_at: z.string(),
+          checkin_start_at: z.string(),
+          checkin_end_at: z.string(),
+          discord_registration_channel_id: z.string(),
+          discord_announcement_channel_id: z.string(),
+          discord_checkin_channel_id: z.string(),
+          discord_captain_role_id: z.string(),
+          discord_to_role_id: z.string(),
+          language: z.string(),
+        })
+        .superRefine((data, ctx) => validateCompetitiveMetadata(data, ctx, t)),
+    [t],
+  );
 
-  const { register, handleSubmit, watch } = useForm({
+  const {
+    register,
+    handleSubmit,
+    control,
+    formState: { errors },
+  } = useForm<SettingsFormValues>({
+    resolver: zodResolver(settingsSchema),
     defaultValues: {
+      ...defaultCompetitiveMetadataValues(tournament),
       checkin_mode: tournament.checkin_mode || "ENABLED",
       start_at: tournament.start_at ? dayjs(tournament.start_at).format('YYYY-MM-DDTHH:mm') : "",
       checkin_start_at: tournament.checkin_start_at ? dayjs(tournament.checkin_start_at).format('YYYY-MM-DDTHH:mm') : "",
@@ -105,26 +158,17 @@ export function SettingsClient({
       discord_captain_role_id: discordCfg.captain_role_id || "",
       discord_to_role_id: discordCfg.to_role_id || "",
       language: tournament.language || "fr",
-    }
+    },
   });
 
-  const checkinMode = watch("checkin_mode");
+  const checkinMode = useWatch({ control, name: "checkin_mode" });
   const isCheckinDisabled = checkinMode === "DISABLED";
+  const selectedGamePreset = useWatch({ control, name: "game_preset" });
+  const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
 
-  const onSubmit = async (data: {
-    checkin_mode: string;
-    start_at: string;
-    checkin_start_at: string;
-    checkin_end_at: string;
-    discord_registration_channel_id: string;
-    discord_announcement_channel_id: string;
-    discord_checkin_channel_id: string;
-    discord_captain_role_id: string;
-    discord_to_role_id: string;
-    language: string;
-  }) => {
-    setIsSaving(true);
+  const onSubmit = async (data: SettingsFormValues) => {
     setMessage(null);
+    setIsSaving(true);
 
     try {
       const res = await botApiFetch(`/api/tournaments/${tournament.id}/settings`, {
@@ -132,6 +176,7 @@ export function SettingsClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           guildId,
+          ...toCompetitiveMetadataPayload(data),
           checkin_mode: data.checkin_mode,
           start_at: data.start_at ? new Date(data.start_at).toISOString() : null,
           checkin_start_at: isCheckinDisabled || !data.checkin_start_at ? null : new Date(data.checkin_start_at).toISOString(),
@@ -187,6 +232,25 @@ export function SettingsClient({
       <CheckinTimeManager tournament={{ ...tournament, checkin_mode: checkinMode }} guildId={guildId} />
 
       <form onSubmit={handleSubmit(onSubmit)} className="bg-slate-800 rounded-xl p-8 border border-slate-700 space-y-6 shadow-xl">
+        <div className="space-y-4 pb-6 border-b border-slate-700/80">
+          <div>
+            <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <Gamepad2 className="w-5 h-5 text-blue-400" />
+              {t("adminSettingsPage.competitiveSection")}
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">{t("adminSettingsPage.competitiveSectionDesc")}</p>
+          </div>
+
+          <CompetitiveMetadataFields
+            idPrefix="settings"
+            register={register}
+            errors={errors}
+            selectedGamePreset={selectedGamePreset}
+            selectedParticipationMode={selectedParticipationMode}
+            variant="page"
+          />
+        </div>
+
         <h2 className="text-xl font-bold text-white mb-4">{t("adminSettingsPage.datesSection")}</h2>
 
         <div className="space-y-6">

@@ -122,6 +122,7 @@ export const en: typeof fr = {
     noTournament: "❌ No tournament is configured for this server.",
     notCaptain: "❌ You are not the captain of any registered team, or the tournament is not active.",
     alreadyCheckedIn: "You are already checked in! (Team **{teamName}**)",
+    rosterTooSmall: "❌ Incomplete roster for check-in: your team has **{current}** player(s) out of **{required}** minimum required.",
     dbError: "❌ A database error occurred during your Check-in. Please contact a TO.",
     success: "✅ Check-in confirmed for team **{teamName}**! Good luck.",
     presenceIncomplete: "⚠️ Your check-in is confirmed, but the bot could not give you the Captain role or your team nickname. Please let a TO know.",

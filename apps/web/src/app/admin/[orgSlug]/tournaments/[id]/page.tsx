@@ -6,7 +6,7 @@ import { t } from "@/i18n";
 import { getServerLocale } from "@/i18n/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getManagedTournament, getServerProfile } from "@/lib/viewer";
-import { formatGameType } from "@/lib/gameType";
+import { formatGameType, formatPlatform, formatTeamSizeBadge } from "@/lib/gameType";
 import { isServerSetupComplete, tournamentNextStep } from "@/lib/accessRules";
 import { NextStepCard } from "@/components/admin/NextStepCard";
 import { VisibilityToggle } from "./VisibilityToggle";
@@ -101,7 +101,15 @@ export default async function TournamentDashboard({ params }: { params: Promise<
               <div className="flex items-center gap-3 mb-1">
                  <h2 className="text-xl font-bold text-white leading-tight">{tournament.name}</h2>
               </div>
-              <p className="text-slate-400 text-sm font-medium">{formatGameType(tournament.game_type, locale)}</p>
+              <p className="text-slate-400 text-sm font-medium">
+                {[
+                  formatGameType(tournament.game_type, locale),
+                  formatPlatform(tournament.platform, locale),
+                  formatTeamSizeBadge(tournament.participation_mode, tournament.team_size, locale),
+                ]
+                  .filter(Boolean)
+                  .join(" • ")}
+              </p>
             </div>
             {/* Composant Client */}
             <VisibilityToggle tournamentId={tournamentId} guildId={guildId} initialIsPublic={!!tournament.is_public} />

@@ -1,12 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Router, type Request } from "express";
-import { canPerform, MAX_FAKE_TEAMS, WebRegisterTeamSchema, WebReportScoreSchema, type IntegrationWarning } from "@hub/shared";
+import {
+  canPerform,
+  MAX_FAKE_TEAMS,
+  WebRegisterTeamSchema,
+  WebReportScoreSchema,
+  type IntegrationWarning,
+} from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import { sendServerError } from "../utils/serverError";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { LeaderboardService } from "../services/LeaderboardService";
 import { ScoreService, type MatchCompletionSource } from "../services/ScoreService";
 import { resolveMemberAccess, type DiscordClientLike } from "../services/MemberAccessService";
+import { verifyTeamRosterForCheckin } from "../services/RosterCheckinService";
 import { isCheckinWindowOpen } from "../utils/manualTeamCheckin";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
 
@@ -373,6 +380,17 @@ playerRouter.post("/tournaments/:tournamentId/checkin", async (req, res) => {
       return res.status(403).json({
         error: "Seul le capitaine d'une équipe inscrite peut effectuer le check-in.",
         code: "NOT_CAPTAIN",
+      });
+    }
+
+    // CHK-06 (#20) : en mode TEAM avec taille minimale définie, bloquer le check-in si l'effectif est incomplet (remplaçants autorisés au-delà).
+    const rosterCheck = await verifyTeamRosterForCheckin(tRow, teamRow.id);
+    if (!rosterCheck.ok) {
+      return res.status(400).json({
+        error: `Effectif incomplet : ${rosterCheck.current}/${rosterCheck.required} joueurs minimum requis pour le check-in.`,
+        code: "ROSTER_TOO_SMALL",
+        required: rosterCheck.required,
+        current: rosterCheck.current,
       });
     }
 
