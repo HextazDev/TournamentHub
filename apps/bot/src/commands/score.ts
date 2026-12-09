@@ -6,12 +6,14 @@ import {
   StringSelectMenuOptionBuilder,
 } from "discord.js";
 import { supabase } from "../lib/supabase";
-import { tBot, discordLocalizations, type BotLocale } from "../i18n";
-import { resolveOrganization, type ResolvedOrganization } from "../utils/tenant";
+import { tBot, discordLocalizations, resolveDiscordFallbackLocale, type BotLocale } from "../i18n";
+import { resolveOrganization, unwrapSingle, type ResolvedOrganization } from "../utils/tenant";
+import { truncateDiscordText } from "../utils/discordText";
 import { logger } from "../utils/logger";
 
 const MAX_DISCORD_SELECT_OPTIONS = 25;
 const MAX_DISCORD_OPTION_TEXT = 100;
+const MAX_DISCORD_PHASE_NAME = 40;
 const SCOREABLE_MATCH_STATUSES = ["PENDING", "IN_PROGRESS", "WAITING_VALIDATION"] as const;
 
 interface JoinedTournament {
@@ -50,14 +52,6 @@ interface ScoreableMatchRow {
   phases: JoinedPhase | JoinedPhase[] | null;
 }
 
-function unwrapSingle<T>(value: T | T[] | null | undefined): T | undefined {
-  return Array.isArray(value) ? value[0] : (value ?? undefined);
-}
-
-function resolveFallbackLocale(locale: string | undefined): BotLocale {
-  return typeof locale === "string" && locale.toLowerCase().startsWith("en") ? "en" : "fr";
-}
-
 export const data = new SlashCommandBuilder()
   .setName("score")
   .setDescription(tBot("en", "score.commandDescription"))
@@ -66,7 +60,7 @@ export const data = new SlashCommandBuilder()
 export async function execute(interaction: ChatInputCommandInteraction) {
   if (!interaction.guildId) {
     return interaction.reply({
-      content: tBot(resolveFallbackLocale(interaction.locale), "score.serverOnly"),
+      content: tBot(resolveDiscordFallbackLocale(interaction.locale), "score.serverOnly"),
       ephemeral: true,
     });
   }
@@ -77,13 +71,13 @@ export async function execute(interaction: ChatInputCommandInteraction) {
   } catch (err: unknown) {
     logger.error(`[score] Échec de résolution d'organisation pour le serveur ${interaction.guildId}:`, err);
     return interaction.reply({
-      content: tBot(resolveFallbackLocale(interaction.locale), "common.commandError"),
+      content: tBot(resolveDiscordFallbackLocale(interaction.locale), "common.commandError"),
       ephemeral: true,
     });
   }
 
   if (!org || !org.discordEnabled) {
-    const lang: BotLocale = org?.language ?? resolveFallbackLocale(interaction.locale);
+    const lang: BotLocale = org?.language ?? resolveDiscordFallbackLocale(interaction.locale);
     return interaction.reply({
       content: tBot(lang, "score.discordNotConfigured"),
       ephemeral: true,
@@ -191,13 +185,16 @@ export async function execute(interaction: ChatInputCommandInteraction) {
     const oppTeam = unwrapSingle(isTeam1 ? match.team2 : match.team1);
     const oppName = oppTeam?.name || unknownTeam;
     const phase = unwrapSingle(match.phases);
-    const phaseName = phase?.name || unknownPhase;
+    const phaseName = truncateDiscordText(phase?.name || unknownPhase, MAX_DISCORD_PHASE_NAME);
 
-    const label = tBot(lang, "score.matchOptionLabel", {
-      phase: phaseName,
-      round: match.round_number ?? 1,
-      opponent: oppName,
-    }).slice(0, MAX_DISCORD_OPTION_TEXT);
+    const label = truncateDiscordText(
+      tBot(lang, "score.matchOptionLabel", {
+        phase: phaseName,
+        round: match.round_number ?? 1,
+        opponent: oppName,
+      }),
+      MAX_DISCORD_OPTION_TEXT,
+    );
 
     let description: string;
     if (match.status === "WAITING_VALIDATION") {
@@ -217,7 +214,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
     selectMenu.addOptions(
       new StringSelectMenuOptionBuilder()
         .setLabel(label)
-        .setDescription(description.slice(0, MAX_DISCORD_OPTION_TEXT))
+        .setDescription(truncateDiscordText(description, MAX_DISCORD_OPTION_TEXT))
         .setValue(match.id),
     );
   }

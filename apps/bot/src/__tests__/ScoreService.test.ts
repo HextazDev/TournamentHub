@@ -32,9 +32,28 @@ const OPP_CAPTAIN = "captain-b";
 
 function seed(status: string, overrides: Record<string, unknown> = {}) {
   db.current = new FakeSupabase({
+    organizations: [
+      { id: "org-1", slug: "org-1", name: "Org 1", language: "fr" },
+    ],
+    organization_integrations: [
+      {
+        id: "int-1",
+        organization_id: "org-1",
+        provider: "DISCORD",
+        external_id: "guild-1",
+        enabled: true,
+        config: { to_role_id: "role-to" },
+      },
+    ],
+    tournaments: [
+      { id: "tour-1", organization_id: "org-1", status: "ACTIVE", language: "fr" },
+    ],
+    phases: [
+      { id: "phase-1", tournament_id: "tour-1", name: "Main", format: "ROUND_ROBIN" },
+    ],
     matches: [{
       id: "match-1",
-      phase_id: null,
+      phase_id: "phase-1",
       group_id: "group-1",
       team1_id: "team-a",
       team2_id: "team-b",
@@ -45,8 +64,9 @@ function seed(status: string, overrides: Record<string, unknown> = {}) {
       ...overrides,
     }],
     teams: [
-      { id: "team-a", name: "Alpha", captain_discord_id: "captain-a" },
-      { id: "team-b", name: "Bravo", captain_discord_id: OPP_CAPTAIN },
+      { id: "team-a", tournament_id: "tour-1", name: "Alpha", captain_discord_id: "captain-a" },
+      { id: "team-b", tournament_id: "tour-1", name: "Bravo", captain_discord_id: OPP_CAPTAIN },
+      { id: "team-third", tournament_id: "tour-1", name: "Gamma", captain_discord_id: "captain-a" },
     ],
     server_settings: [{ guild_id: "guild-1", language: "fr", to_role_id: "role-to" }],
   });
@@ -200,6 +220,39 @@ describe("ScoreService.handleButton - SCR-05 idempotence valider / contester", (
       ...buttonInteraction("val", "captain-a"),
       customId: "btn_score_val_match-1_team-a",
     };
+
+    await ScoreService.handleButton(interaction as never);
+
+    expect(matchStatus(fake)).toBe("WAITING_VALIDATION");
+    expect(fake.writesTo("matches", "update")).toHaveLength(0);
+    expect(interaction.followUp).toHaveBeenCalledWith({
+      content: "❌ Seul le capitaine adverse peut valider ou contester ce score.",
+      ephemeral: true,
+    });
+    expect(progressSpy).not.toHaveBeenCalled();
+  });
+
+  it("SCR-04 (AUD-SEC-01): customId forgé avec une équipe tierce appartenant au cliqueur ➜ refus strict", async () => {
+    const fake = seed("WAITING_VALIDATION");
+    const interaction = {
+      ...buttonInteraction("val", "captain-a"),
+      customId: "btn_score_val_match-1_team-third",
+    };
+
+    await ScoreService.handleButton(interaction as never);
+
+    expect(matchStatus(fake)).toBe("WAITING_VALIDATION");
+    expect(fake.writesTo("matches", "update")).toHaveLength(0);
+    expect(interaction.followUp).toHaveBeenCalledWith({
+      content: "❌ Seul le capitaine adverse peut valider ou contester ce score.",
+      ephemeral: true,
+    });
+    expect(progressSpy).not.toHaveBeenCalled();
+  });
+
+  it("SCR-04 (AUD-SEC-01): match WAITING_VALIDATION avec reported_by_team_id null ➜ refus fail-closed", async () => {
+    const fake = seed("WAITING_VALIDATION", { reported_by_team_id: null });
+    const interaction = buttonInteraction("val", OPP_CAPTAIN);
 
     await ScoreService.handleButton(interaction as never);
 

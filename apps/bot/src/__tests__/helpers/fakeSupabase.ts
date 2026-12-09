@@ -324,7 +324,7 @@ class FakeQuery implements PromiseLike<QueryResult> {
             phase.tournaments = tourney;
           }
         }
-        if (phase !== null && out.phases === undefined) {
+        if (phase !== null) {
           out.phases = phase;
         }
       }

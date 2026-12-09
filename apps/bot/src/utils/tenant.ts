@@ -211,7 +211,7 @@ interface JoinedMatchRow {
   phases?: { tournaments?: TournamentTenantRow | TournamentTenantRow[] | null } | { tournaments?: TournamentTenantRow | TournamentTenantRow[] | null }[] | null;
 }
 
-function unwrapSingle<T>(value: T | T[] | null | undefined): T | undefined {
+export function unwrapSingle<T>(value: T | T[] | null | undefined): T | undefined {
   return Array.isArray(value) ? value[0] : (value ?? undefined);
 }
 

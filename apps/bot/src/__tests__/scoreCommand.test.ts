@@ -534,4 +534,258 @@ describe("ScoreService.handleSelectMenu — cloisonnement, showModal sans deferR
     expect(channelSend).not.toHaveBeenCalled();
     expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.any(String) }));
   });
+
+  it("AUD-UX-01: borne le nom de phase avant assemblage pour préserver le nom de l'adversaire sans couper les emojis", async () => {
+    const emojiTeamName = "🏆🔥SquidSquad🏆🔥".repeat(4);
+    const fake = seedMultiTenant({
+      extraTeamsA: [
+        { id: "team-a-emoji", tournament_id: "tour-a-active", name: emojiTeamName, captain_discord_id: "cap-emoji" },
+      ],
+      extraMatchesA: [
+        {
+          id: "match-a-emoji",
+          phase_id: "phase-a-very-long",
+          round_number: 1,
+          match_number: 99,
+          team1_id: "team-a1",
+          team2_id: "team-a-emoji",
+          team1_score: 0,
+          team2_score: 0,
+          status: "PENDING",
+          reported_by_team_id: null,
+        },
+      ],
+    });
+    fake.tables.phases?.push({
+      id: "phase-a-very-long",
+      tournament_id: "tour-a-active",
+      name: "P".repeat(90),
+      format: "SINGLE_ELIM",
+    });
+
+    const { interaction, reply } = makeCommandInteraction({ guildId: GUILD_A, userId: CAPTAIN_1 });
+    await executeScore(interaction);
+
+    const { options } = extractSelectOptions(reply);
+    const emojiOption = options.find((o) => o.value === "match-a-emoji");
+    expect(emojiOption).toBeDefined();
+    expect(emojiOption!.label.length).toBeLessThanOrEqual(100);
+    // Le nom de l'adversaire reste visible malgré une phase de 90 caractères
+    expect(emojiOption!.label).toContain("SquidSquad");
+    // Aucun surrogate orphelin (UTF-16 valide)
+    expect(emojiOption!.label.isWellFormed()).toBe(true);
+  });
+
+  it("AUD-PRF-01: handleSelectMenu lit le match en une seule requête jointe sans getPhaseLanguage ni fuite de langue cross-org", async () => {
+    const fake = seedMultiTenant({ languageA: "fr" });
+    // Tournoi d'Org B configuré en anglais : un probe depuis Guild A (fr) doit répondre en français.
+    const tourB = fake.tables.tournaments?.find((t) => t.id === "tour-b-active");
+    if (tourB) tourB.language = "en";
+
+    const interaction = makeSelectInteraction("match-b-active", CAPTAIN_1, GUILD_A);
+    await ScoreService.handleSelectMenu(interaction as unknown as StringSelectMenuInteraction);
+
+    expect(interaction.showModal).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith({
+      content: "❌ Match introuvable.",
+      ephemeral: true,
+    });
+    // Aucun aller-retour supplémentaire sur phases ou tournaments (getPhaseLanguage éliminé)
+    expect(fake.reads.filter((r) => r.table === "phases" || r.table === "tournaments")).toHaveLength(0);
+  });
+
+  it("AUD-CLN-01: handleSelectMenu en DM respecte interaction.locale (en-US ➜ anglais)", async () => {
+    seedMultiTenant();
+    const interaction = {
+      ...makeSelectInteraction("match-a-pending", CAPTAIN_1, null),
+      locale: "en-US",
+    };
+
+    await ScoreService.handleSelectMenu(interaction as unknown as StringSelectMenuInteraction);
+
+    expect(interaction.showModal).not.toHaveBeenCalled();
+    expect(interaction.reply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringMatching(/server/i),
+        ephemeral: true,
+      }),
+    );
+  });
+
+  it("AUD-SEC-02: handleModalSubmit refuse si Discord est désactivé (SEC-26), match cross-org (SEC-01), tournoi archivé ou capitaine absent", async () => {
+    const makeModal = (matchId: string, teamId: string, userId = CAPTAIN_1) => ({
+      customId: `modal_score_${matchId}_${teamId}`,
+      user: { id: userId },
+      guildId: GUILD_A,
+      locale: "fr",
+      fields: { getTextInputValue: (id: string) => (id === "my_score" ? "2" : "1") },
+      reply: vi.fn().mockResolvedValue(undefined),
+      deferReply: vi.fn().mockResolvedValue(undefined),
+      editReply: vi.fn().mockResolvedValue(undefined),
+      deleteReply: vi.fn().mockResolvedValue(undefined),
+      channel: { send: vi.fn().mockResolvedValue(undefined) },
+    });
+
+    // 1. SEC-26 : intégration Discord coupée
+    const fakeDisabled = seedMultiTenant({ discordEnabledA: false });
+    const mDisabled = makeModal("match-a-pending", "team-a1");
+    await ScoreService.handleModalSubmit(mDisabled as unknown as ModalSubmitInteraction);
+    expect(fakeDisabled.writesTo("matches", "update")).toHaveLength(0);
+    expect(mDisabled.channel.send).not.toHaveBeenCalled();
+
+    // 2. SEC-01 : match appartenant à Org B
+    const fakeCross = seedMultiTenant();
+    const mCross = makeModal("match-b-active", "team-b1");
+    await ScoreService.handleModalSubmit(mCross as unknown as ModalSubmitInteraction);
+    expect(fakeCross.writesTo("matches", "update")).toHaveLength(0);
+    expect(mCross.channel.send).not.toHaveBeenCalled();
+
+    // 3. Tournoi ARCHIVED
+    const fakeArch = seedMultiTenant();
+    const mArch = makeModal("match-a-archived", "team-a-arch");
+    await ScoreService.handleModalSubmit(mArch as unknown as ModalSubmitInteraction);
+    expect(fakeArch.writesTo("matches", "update")).toHaveLength(0);
+
+    // 4. Capitaine manquant en base (fail-closed)
+    const fakeNoCap = seedMultiTenant();
+    const teamA1 = fakeNoCap.tables.teams?.find((t) => t.id === "team-a1");
+    if (teamA1) teamA1.captain_discord_id = null;
+    const mNoCap = makeModal("match-a-pending", "team-a1");
+    await ScoreService.handleModalSubmit(mNoCap as unknown as ModalSubmitInteraction);
+    expect(fakeNoCap.writesTo("matches", "update")).toHaveLength(0);
+  });
+
+  it("AUD-SEC-01 / AUD-SEC-02: handleButton refuse si Discord désactivé (SEC-26), match cross-org (SEC-01) ou tournoi archivé", async () => {
+    const makeBtn = (customId: string, userId = CAPTAIN_2) => ({
+      customId,
+      user: { id: userId },
+      guildId: GUILD_A,
+      locale: "fr",
+      deferUpdate: vi.fn().mockResolvedValue(undefined),
+      editReply: vi.fn().mockResolvedValue(undefined),
+      followUp: vi.fn().mockResolvedValue(undefined),
+      message: { embeds: [{ title: "⏳", description: "Alpha 2 - 1 Bravo" }] },
+      channel: { send: vi.fn().mockResolvedValue(undefined) },
+      client: {},
+    });
+
+    // 1. SEC-26 : Discord désactivé
+    const fakeDisabled = seedMultiTenant({ discordEnabledA: false });
+    const bDisabled = makeBtn("btn_score_val_match-a-waiting_team-a2");
+    await ScoreService.handleButton(bDisabled as unknown as ButtonInteraction);
+    expect(fakeDisabled.writesTo("matches", "update")).toHaveLength(0);
+    expect(bDisabled.followUp).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
+
+    // 2. SEC-01 : match appartenant à Org B
+    const fakeCross = seedMultiTenant();
+    const bMatch = fakeCross.tables.matches?.find((m) => m.id === "match-b-active");
+    if (bMatch) {
+      bMatch.status = "WAITING_VALIDATION";
+      bMatch.reported_by_team_id = "team-b1";
+    }
+    const bCross = makeBtn("btn_score_val_match-b-active_team-b2");
+    await ScoreService.handleButton(bCross as unknown as ButtonInteraction);
+    expect(fakeCross.writesTo("matches", "update")).toHaveLength(0);
+    expect(bCross.followUp).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
+
+    // 3. Tournoi ARCHIVED
+    const fakeArch = seedMultiTenant();
+    const archMatch = fakeArch.tables.matches?.find((m) => m.id === "match-a-archived");
+    if (archMatch) {
+      archMatch.status = "WAITING_VALIDATION";
+      archMatch.reported_by_team_id = "team-a-arch";
+    }
+    const bArch = makeBtn("btn_score_val_match-a-archived_team-a-arch-opp");
+    await ScoreService.handleButton(bArch as unknown as ButtonInteraction);
+    expect(fakeArch.writesTo("matches", "update")).toHaveLength(0);
+  });
+
+  it("AUD-ARC-01: validation (val) depuis un message éphémère (/score) publie le résultat dans le salon de phase et y route progressTeams", async () => {
+    const fake = seedMultiTenant();
+    const phaseA = fake.tables.phases?.find((p) => p.id === "phase-a-active");
+    if (phaseA) phaseA.discord_channel_id = "ch-phase-a";
+
+    const commandChannelSend = vi.fn().mockResolvedValue(undefined);
+    const phaseChannel = {
+      id: "ch-phase-a",
+      guildId: GUILD_A,
+      isTextBased: () => true,
+      send: vi.fn().mockResolvedValue(undefined),
+    };
+    const progressSpy = vi.spyOn(ScoreService, "progressTeams").mockResolvedValue(undefined);
+
+    try {
+      const interaction = {
+        customId: "btn_score_val_match-a-waiting_team-a2",
+        user: { id: CAPTAIN_2 },
+        guildId: GUILD_A,
+        locale: "fr",
+        deferUpdate: vi.fn().mockResolvedValue(undefined),
+        editReply: vi.fn().mockResolvedValue(undefined),
+        followUp: vi.fn().mockResolvedValue(undefined),
+        message: {
+          flags: { has: (flag: number) => flag === MessageFlags.Ephemeral },
+          embeds: [{ title: "⏳ Score en attente de validation", description: "Alpha A 2 - 1 Bravo A" }],
+        },
+        channel: { id: "ch-bot-commands", guildId: GUILD_A, send: commandChannelSend },
+        client: { channels: { fetch: vi.fn().mockResolvedValue(phaseChannel) } },
+      };
+
+      await ScoreService.handleButton(interaction as unknown as ButtonInteraction);
+
+      expect(fake.tables.matches?.find((m) => m.id === "match-a-waiting")?.status).toBe("COMPLETED");
+      expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
+      // Le score validé est publié dans le salon de phase, jamais dans #bot-commands
+      expect(phaseChannel.send).toHaveBeenCalledTimes(1);
+      expect(commandChannelSend).not.toHaveBeenCalled();
+      // progressTeams reçoit le salon de phase résolu
+      expect(progressSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "match-a-waiting" }),
+        phaseChannel,
+        "team-a1",
+        "team-a2",
+        interaction.client,
+      );
+    } finally {
+      progressSpy.mockRestore();
+    }
+  });
+
+  it("AUD-ARC-01: contestation (deny) depuis un message éphémère relaye l'alerte @TO dans le salon de phase configuré", async () => {
+    const fake = seedMultiTenant();
+    const phaseA = fake.tables.phases?.find((p) => p.id === "phase-a-active");
+    if (phaseA) phaseA.discord_channel_id = "ch-phase-a";
+
+    const commandChannelSend = vi.fn().mockResolvedValue(undefined);
+    const phaseChannel = {
+      id: "ch-phase-a",
+      guildId: GUILD_A,
+      isTextBased: () => true,
+      send: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const interaction = {
+      customId: "btn_score_deny_match-a-waiting_team-a2",
+      user: { id: CAPTAIN_2 },
+      guildId: GUILD_A,
+      locale: "fr",
+      deferUpdate: vi.fn().mockResolvedValue(undefined),
+      editReply: vi.fn().mockResolvedValue(undefined),
+      followUp: vi.fn().mockResolvedValue(undefined),
+      message: {
+        flags: { has: (flag: number) => flag === MessageFlags.Ephemeral },
+        embeds: [{ title: "⏳ Score en attente de validation", description: "Alpha A 2 - 1 Bravo A" }],
+      },
+      channel: { id: "ch-bot-commands", guildId: GUILD_A, send: commandChannelSend },
+      client: { channels: { fetch: vi.fn().mockResolvedValue(phaseChannel) } },
+    };
+
+    await ScoreService.handleButton(interaction as unknown as ButtonInteraction);
+
+    expect(fake.tables.matches?.find((m) => m.id === "match-a-waiting")?.status).toBe("CONTESTED");
+    expect(phaseChannel.send).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining("<@&role-to-a>") }),
+    );
+    expect(commandChannelSend).not.toHaveBeenCalled();
+  });
 });
