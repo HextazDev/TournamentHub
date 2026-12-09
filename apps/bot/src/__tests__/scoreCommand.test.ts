@@ -576,7 +576,7 @@ describe("ScoreService.handleSelectMenu — cloisonnement, showModal sans deferR
     expect(emojiOption!.label.isWellFormed()).toBe(true);
   });
 
-  it("AUD-PRF-01: handleSelectMenu lit le match en une seule requête jointe sans getPhaseLanguage ni fuite de langue cross-org", async () => {
+  it("AUD-PRF-01 / AUD-PRF-02: handleSelectMenu résout le serveur et le match en 2 requêtes jointes (zéro getPhaseLanguage, zéro fuite de langue cross-org)", async () => {
     const fake = seedMultiTenant({ languageA: "fr" });
     // Tournoi d'Org B configuré en anglais : un probe depuis Guild A (fr) doit répondre en français.
     const tourB = fake.tables.tournaments?.find((t) => t.id === "tour-b-active");
@@ -590,8 +590,8 @@ describe("ScoreService.handleSelectMenu — cloisonnement, showModal sans deferR
       content: "❌ Match introuvable.",
       ephemeral: true,
     });
-    // Aucun aller-retour supplémentaire sur phases ou tournaments (getPhaseLanguage éliminé)
-    expect(fake.reads.filter((r) => r.table === "phases" || r.table === "tournaments")).toHaveLength(0);
+    // 1 lecture jointe organization_integrations+organizations + 1 lecture jointe matches = 2 lectures au total
+    expect(fake.reads.map((r) => r.table)).toEqual(["organization_integrations", "matches"]);
   });
 
   it("AUD-CLN-01: handleSelectMenu en DM respecte interaction.locale (en-US ➜ anglais)", async () => {

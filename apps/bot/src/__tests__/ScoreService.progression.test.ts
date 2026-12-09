@@ -107,7 +107,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
     vi.clearAllMocks();
   });
 
-  describe("SCR-01: Validation des scores Discord [-99, 99]", () => {
+  describe("SCR-01: Validation des scores Discord [0, 99]", () => {
     it.each([
       ["-1", "2"],
       ["2", "-1"],
@@ -115,6 +115,9 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       ["2", "150"],
       ["abc", "2"],
       ["2", "xyz"],
+      ["2abc", "1"],
+      ["1.5", "2"],
+      ["+2", "1"],
     ])("rejette le score (%s, %s) avec un message éphémère d'erreur", async (scoreA, scoreB) => {
       seedDatabase("PENDING");
 

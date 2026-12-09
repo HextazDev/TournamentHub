@@ -103,8 +103,17 @@ type ScopedMatchResolution =
         | "common.commandError";
     };
 
+const STRICT_SCORE_REGEX = /^\d{1,2}$/;
+
 function isValidScore(val: number): boolean {
   return Number.isInteger(val) && val >= 0 && val <= 99;
+}
+
+function parseStrictScore(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!STRICT_SCORE_REGEX.test(trimmed)) return null;
+  const val = Number(trimmed);
+  return isValidScore(val) ? val : null;
 }
 
 function formatBracketCaptainMention(captainId: string | null | undefined): string {
@@ -345,13 +354,13 @@ export class ScoreService {
       return;
     }
 
-    const myScoreRaw = interaction.fields.getTextInputValue("my_score");
-    const oppScoreRaw = interaction.fields.getTextInputValue("opponent_score");
-    const myScore = parseInt(myScoreRaw, 10);
-    const oppScore = parseInt(oppScoreRaw, 10);
+    const myScore = parseStrictScore(interaction.fields.getTextInputValue("my_score"));
+    const oppScore = parseStrictScore(interaction.fields.getTextInputValue("opponent_score"));
 
-    if (isNaN(myScore) || isNaN(oppScore) || !isValidScore(myScore) || !isValidScore(oppScore)) {
-      const guildLang = await getGuildLanguage(interaction.guildId);
+    if (myScore === null || oppScore === null) {
+      const guildLang = interaction.guildId
+        ? await getGuildLanguage(interaction.guildId)
+        : resolveDiscordFallbackLocale(interaction.locale);
       return interaction.reply({ content: tBot(guildLang, "score.invalidScore"), ephemeral: true });
     }
 

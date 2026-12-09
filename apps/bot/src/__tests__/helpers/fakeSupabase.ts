@@ -274,6 +274,16 @@ class FakeQuery implements PromiseLike<QueryResult> {
     const spec = this.selectSpec;
     if (!spec) return out;
 
+    if (this.table === "organization_integrations" && /\borganizations(?:!inner)?\s*\(/.test(spec)) {
+      const org = out.organizations ?? this.findById("organizations", out.organization_id);
+      if (spec.includes("organizations!inner") && this.db.tables.organizations !== undefined && !org) {
+        return null;
+      }
+      if (org !== null && out.organizations === undefined) {
+        out.organizations = org;
+      }
+    }
+
     if (this.table === "teams" && /\btournaments(?:!inner)?\s*\(/.test(spec)) {
       const tourney = out.tournaments ?? this.findById("tournaments", out.tournament_id);
       if (spec.includes("tournaments!inner") && this.db.tables.tournaments !== undefined && !tourney) {
