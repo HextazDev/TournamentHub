@@ -61,6 +61,7 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
 
   const selectedGamePreset = useWatch({ control, name: "game_preset" });
   const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
+  const selectedPlayerIdType = useWatch({ control, name: "player_id_type" });
 
   const closeAndResetModal = () => {
     setShowCreateModal(false);
@@ -259,6 +260,7 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
                 errors={errors}
                 selectedGamePreset={selectedGamePreset}
                 selectedParticipationMode={selectedParticipationMode}
+                selectedPlayerIdType={selectedPlayerIdType}
                 variant="modal"
               />
 

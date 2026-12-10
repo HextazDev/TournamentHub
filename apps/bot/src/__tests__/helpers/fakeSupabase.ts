@@ -92,6 +92,50 @@ export class FakeSupabase {
       }
       return Promise.resolve({ data: null, error: { message: "match not found", code: "404" } });
     }
+    if (fnName === "replace_team_members") {
+      if (this.tableErrors.team_members) {
+        return Promise.resolve({ data: null, error: this.tableErrors.team_members });
+      }
+      const teamId = args.p_team_id;
+      const teamExists = (this.tables.teams ?? []).some((t) => t.id === teamId);
+      if (!teamExists) {
+        return Promise.resolve({ data: null, error: { message: "team not found", code: "P0002" } });
+      }
+      const members = args.p_members;
+      if (!Array.isArray(members) || members.length === 0) {
+        return Promise.resolve({ data: null, error: { message: "Members array must be non-empty", code: "22023" } });
+      }
+      const current = this.tables.team_members ?? [];
+      const kept = current.filter((m) => m.team_id !== teamId);
+      const inserted: Row[] = members.map((elem) => {
+        const record = elem as Record<string, unknown>;
+        return {
+          id: record.id ?? `m-${Math.random().toString(36).slice(2, 10)}`,
+          team_id: teamId,
+          user_id: typeof record.user_id === "string" && record.user_id.length > 0 ? record.user_id : null,
+          ingame_name: record.ingame_name,
+          friend_code: typeof record.friend_code === "string" ? record.friend_code : "",
+          is_captain: Boolean(record.is_captain),
+          created_at: record.created_at ?? new Date().toISOString(),
+        };
+      });
+      this.tables.team_members = [...kept, ...inserted];
+      this.writes.push({
+        table: "team_members",
+        op: "delete",
+        payload: {},
+        filters: [{ column: "team_id", value: teamId }],
+        affected: current.length - kept.length,
+      });
+      this.writes.push({
+        table: "team_members",
+        op: "insert",
+        payload: inserted,
+        filters: [],
+        affected: inserted.length,
+      });
+      return Promise.resolve({ data: inserted, error: null });
+    }
     return Promise.resolve({ data: null, error: null });
   }
 

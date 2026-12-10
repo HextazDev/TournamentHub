@@ -165,6 +165,7 @@ export function SettingsClient({
   const isCheckinDisabled = checkinMode === "DISABLED";
   const selectedGamePreset = useWatch({ control, name: "game_preset" });
   const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
+  const selectedPlayerIdType = useWatch({ control, name: "player_id_type" });
 
   const onSubmit = async (data: SettingsFormValues) => {
     setMessage(null);
@@ -247,6 +248,7 @@ export function SettingsClient({
             errors={errors}
             selectedGamePreset={selectedGamePreset}
             selectedParticipationMode={selectedParticipationMode}
+            selectedPlayerIdType={selectedPlayerIdType}
             variant="page"
           />
         </div>

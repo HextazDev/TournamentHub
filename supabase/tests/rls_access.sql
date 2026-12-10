@@ -476,5 +476,53 @@ BEGIN
   END LOOP;
 END $$;
 
+-- #153 : RPC replace_team_members fermée à anon / authenticated, contraintes player_id_* et élargissement friend_code.
+DO $$
+BEGIN
+  IF has_function_privilege('anon', 'public.replace_team_members(uuid,jsonb)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.replace_team_members(uuid,jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION '#153: replace_team_members exécutable par anon ou authenticated';
+  END IF;
+
+  -- player_id_type = NONE interdit player_id_required = TRUE
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, player_id_type, player_id_required)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Required', 'NONE', TRUE);
+    RAISE EXCEPTION '#153: player_id_required=TRUE accepté avec player_id_type=NONE';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- player_id_type = CUSTOM exige un player_id_label non vide
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, player_id_type, player_id_label)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Custom', 'CUSTOM', NULL);
+    RAISE EXCEPTION '#153: player_id_type=CUSTOM accepté sans player_id_label';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- player_id_type != CUSTOM interdit un player_id_label non nul
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, player_id_type, player_id_label)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Preset Label', 'RIOT_ID', 'Custom');
+    RAISE EXCEPTION '#153: player_id_label non nul accepté hors CUSTOM';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- Remplacement atomique via replace_team_members avec identifiant long (50 car.) et identifiant vide
+  PERFORM * FROM public.replace_team_members(
+    '00000000-0000-0000-0000-0000000002a1',
+    jsonb_build_array(
+      jsonb_build_object('ingame_name', 'Cap', 'friend_code', repeat('A', 50), 'is_captain', true),
+      jsonb_build_object('ingame_name', 'Sub', 'friend_code', '', 'is_captain', false)
+    )
+  );
+  IF (SELECT count(*) FROM team_members WHERE team_id = '00000000-0000-0000-0000-0000000002a1') <> 2 THEN
+    RAISE EXCEPTION '#153: replace_team_members n''a pas inséré les 2 membres attendus';
+  END IF;
+END $$;
+
 SELECT 'RLS OK' AS result;
 ROLLBACK;

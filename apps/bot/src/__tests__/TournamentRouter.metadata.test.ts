@@ -504,3 +504,123 @@ describe("CHK-06 : Garde-fou taille minimale d'équipe au check-in (remplaçants
     expect(db.current?.tables.teams?.[0]?.is_checked_in).toBe(true);
   });
 });
+
+describe("REG-11 (#153) : Configuration opt-in d'identifiant joueur sur TournamentRouter", () => {
+  it("POST /api/tournaments applique les défauts NONE / null / false et persiste preset ou CUSTOM", async () => {
+    const defRes = await callRoute(tournamentRouter, {
+      method: "POST",
+      path: "/",
+      adminCheck: ownerA,
+      body: { organization_id: ORG_A, name: "Default ID Cup" },
+    });
+    expect(defRes.status).toBe(201);
+    expect(defRes.body).toMatchObject({
+      player_id_type: "NONE",
+      player_id_label: null,
+      player_id_required: false,
+    });
+
+    const customRes = await callRoute(tournamentRouter, {
+      method: "POST",
+      path: "/",
+      adminCheck: ownerA,
+      body: {
+        organization_id: ORG_A,
+        name: "OW Custom ID",
+        player_id_type: "CUSTOM",
+        player_id_label: "  BattleTag  ",
+        player_id_required: true,
+      },
+    });
+    expect(customRes.status).toBe(201);
+    expect(customRes.body).toMatchObject({
+      player_id_type: "CUSTOM",
+      player_id_label: "BattleTag",
+      player_id_required: true,
+    });
+  });
+
+  it("POST /api/tournaments rejette CUSTOM sans libellé et force required=false / label=null pour NONE ou preset", async () => {
+    const badCustom = await callRoute(tournamentRouter, {
+      method: "POST",
+      path: "/",
+      adminCheck: ownerA,
+      body: { organization_id: ORG_A, name: "Bad Custom", player_id_type: "CUSTOM", player_id_label: "   " },
+    });
+    expect(badCustom.status).toBe(400);
+
+    const noneForced = await callRoute(tournamentRouter, {
+      method: "POST",
+      path: "/",
+      adminCheck: ownerA,
+      body: {
+        organization_id: ORG_A,
+        name: "None Forced",
+        player_id_type: "NONE",
+        player_id_label: "Ignored",
+        player_id_required: true,
+      },
+    });
+    expect(noneForced.status).toBe(201);
+    expect(noneForced.body).toMatchObject({
+      player_id_type: "NONE",
+      player_id_label: null,
+      player_id_required: false,
+    });
+  });
+
+  it("PUT /api/tournaments/:id/settings met à jour player_id_* et préserve les champs omis", async () => {
+    const first = await callRoute(tournamentRouter, {
+      method: "PUT",
+      path: `/${T_A}/settings`,
+      adminCheck: ownerA,
+      body: {
+        player_id_type: "RIOT_ID",
+        player_id_required: true,
+      },
+    });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({
+      player_id_type: "RIOT_ID",
+      player_id_label: null,
+      player_id_required: true,
+    });
+
+    // Mise à jour partielle sans player_id_* : préserve RIOT_ID / true
+    const partial = await callRoute(tournamentRouter, {
+      method: "PUT",
+      path: `/${T_A}/settings`,
+      adminCheck: ownerA,
+      body: { platform: "PC" },
+    });
+    expect(partial.status).toBe(200);
+    expect(partial.body).toMatchObject({
+      player_id_type: "RIOT_ID",
+      player_id_label: null,
+      player_id_required: true,
+    });
+
+    // Passage en CUSTOM sans libellé -> 400
+    const badCustomUpdate = await callRoute(tournamentRouter, {
+      method: "PUT",
+      path: `/${T_A}/settings`,
+      adminCheck: ownerA,
+      body: { player_id_type: "CUSTOM" },
+    });
+    expect(badCustomUpdate.status).toBe(400);
+
+    // Retour en NONE -> force player_id_label = null et player_id_required = false
+    const backToNone = await callRoute(tournamentRouter, {
+      method: "PUT",
+      path: `/${T_A}/settings`,
+      adminCheck: ownerA,
+      body: { player_id_type: "NONE" },
+    });
+    expect(backToNone.status).toBe(200);
+    expect(backToNone.body).toMatchObject({
+      player_id_type: "NONE",
+      player_id_label: null,
+      player_id_required: false,
+    });
+  });
+});

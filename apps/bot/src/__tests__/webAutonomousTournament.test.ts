@@ -4,12 +4,17 @@ import { FakeSupabase } from "./helpers/fakeSupabase";
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 const progressTeams = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
+const removePresence = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
 
 vi.mock("../lib/supabase", () => ({
   supabase: {
     from: (table: string) => {
       if (!db.current) throw new Error("FakeSupabase non initialisé");
       return db.current.from(table);
+    },
+    rpc: (fnName: string, args?: Record<string, unknown>) => {
+      if (!db.current) throw new Error("FakeSupabase non initialisé");
+      return db.current.rpc(fnName, args);
     },
   },
 }));
@@ -19,6 +24,9 @@ vi.mock("../services/ScoreService", () => ({
 }));
 vi.mock("../services/LeaderboardService", () => ({
   LeaderboardService: { calculateGroupStandings: vi.fn(async () => undefined) },
+}));
+vi.mock("../services/CaptainPresenceService", () => ({
+  removePresence,
 }));
 
 import { playerRouter } from "../routes/PlayerRouter";
@@ -444,10 +452,13 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     expect(db.current?.tables.tournaments?.[0]?.status).toBe("REGISTRATION");
   });
 
-  it("DAT-02: refuse un code ami invalide à l'inscription Web, capitaine comme joueur", async () => {
+  it("DAT-02 / REG-11: refuse un code ami invalide sur un tournoi configuré en SWITCH_FC, capitaine comme joueur", async () => {
     db.current!.tables.tournaments![0]!.is_registration_open = true;
+    db.current!.tables.tournaments![0]!.player_id_type = "SWITCH_FC";
+    db.current!.tables.tournaments![0]!.player_id_required = true;
     for (const body of [
       { name: "Bad", captain_ingame_name: "x", captain_friend_code: "pas-un-code" },
+      { name: "Bad", captain_ingame_name: "x", captain_friend_code: "" },
       { name: "Bad", captain_ingame_name: "x", captain_friend_code: "SW-1234-5678-9012", members: [{ ingame_name: "y", friend_code: "1234" }] },
     ]) {
       const res = await callRoute(playerRouter, {
@@ -740,6 +751,328 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     } finally {
       IntegrationBus.clearPlugins();
     }
+  });
+
+  describe("REG-11 (#153): identifiant joueur opt-in configuré par le tournoi (NONE / SWITCH_FC / presets / CUSTOM)", () => {
+    it("REG-11: en mode NONE (défaut), accepte l'inscription sans aucun code ami et stocke ''", async () => {
+      db.current!.tables.tournaments![0]!.is_registration_open = true;
+      db.current!.tables.tournaments![0]!.player_id_type = "NONE";
+      db.current!.tables.tournaments![0]!.player_id_required = false;
+
+      const res = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-none" },
+        body: {
+          name: "PC Squad",
+          captain_ingame_name: "JettMain",
+          members: [{ ingame_name: "SovaMain" }],
+        },
+      });
+
+      expect(res.status).toBe(201);
+      const inserted = db.current!.tables.team_members!.filter((m) => m.ingame_name === "JettMain" || m.ingame_name === "SovaMain");
+      expect(inserted).toHaveLength(2);
+      expect(inserted.every((m) => m.friend_code === "")).toBe(true);
+    });
+
+    it("REG-11: en mode RIOT_ID ou CUSTOM, accepte des identifiants longs (≤ 50 car.) et respecte player_id_required", async () => {
+      db.current!.tables.tournaments![0]!.is_registration_open = true;
+      db.current!.tables.tournaments![0]!.player_id_type = "RIOT_ID";
+      db.current!.tables.tournaments![0]!.player_id_required = true;
+
+      const missing = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-riot-miss" },
+        body: { name: "Valo Team", captain_ingame_name: "TenZ", captain_friend_code: "" },
+      });
+      expect(missing.status).toBe(400);
+      expect(missing.body).toMatchObject({ code: "PLAYER_ID_REQUIRED" });
+
+      const longRiotId = "SuperLongValorantPlayerName#EUW123";
+      const ok = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-riot-ok" },
+        body: {
+          name: "Valo Team",
+          captain_ingame_name: "TenZ",
+          captain_friend_code: longRiotId,
+          members: [{ ingame_name: "Aspas", friend_code: "Aspas#BR1" }],
+        },
+      });
+      expect(ok.status).toBe(201);
+      expect(db.current!.tables.team_members!.find((m) => m.ingame_name === "TenZ")?.friend_code).toBe(longRiotId);
+
+      // En optionnel (player_id_required = false), une valeur vide passe
+      db.current!.tables.tournaments![0]!.player_id_type = "CUSTOM";
+      db.current!.tables.tournaments![0]!.player_id_label = "BattleTag";
+      db.current!.tables.tournaments![0]!.player_id_required = false;
+
+      const optOk = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-custom-opt" },
+        body: { name: "OW Squad", captain_ingame_name: "Tracer", captain_friend_code: "" },
+      });
+      expect(optOk.status).toBe(201);
+    });
+
+    it("REG-11: en mode SWITCH_FC optionnel, accepte vide mais refuse un format non SW-... et normalise en majuscules", async () => {
+      db.current!.tables.tournaments![0]!.is_registration_open = true;
+      db.current!.tables.tournaments![0]!.player_id_type = "SWITCH_FC";
+      db.current!.tables.tournaments![0]!.player_id_required = false;
+
+      const bad = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-sw-bad" },
+        body: { name: "Bad Switch", captain_ingame_name: "Link", captain_friend_code: "not-a-fc" },
+      });
+      expect(bad.status).toBe(400);
+      expect(bad.body).toMatchObject({ code: "INVALID_FRIEND_CODE" });
+
+      const good = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-sw-ok" },
+        body: {
+          name: "Good Switch",
+          captain_ingame_name: "Link",
+          captain_friend_code: "sw-1234-5678-9012",
+          members: [{ ingame_name: "Zelda", friend_code: "" }],
+        },
+      });
+      expect(good.status).toBe(201);
+      expect(db.current!.tables.team_members!.find((m) => m.ingame_name === "Link")?.friend_code).toBe("SW-1234-5678-9012");
+      expect(db.current!.tables.team_members!.find((m) => m.ingame_name === "Zelda")?.friend_code).toBe("");
+    });
+
+    it("REG-11: rejette les caractères de contrôle et les identifiants > 50 caractères", async () => {
+      db.current!.tables.tournaments![0]!.is_registration_open = true;
+      db.current!.tables.tournaments![0]!.player_id_type = "RIOT_ID";
+
+      for (const body of [
+        { name: "Bad\nTeam", captain_ingame_name: "Ok", captain_friend_code: "Ok#1" },
+        { name: "Ok Team", captain_ingame_name: "Bad\tNick", captain_friend_code: "Ok#1" },
+        { name: "Ok Team", captain_ingame_name: "Ok", captain_friend_code: "A".repeat(51) },
+        { name: "Ok Team", captain_ingame_name: "Ok", captain_friend_code: "Bad\u0000ID" },
+      ]) {
+        const res = await callRoute(playerRouter, {
+          method: "POST",
+          path: `/tournaments/${T_WEB}/register`,
+          headers: { "x-discord-user-id": "cap-ctrl" },
+          body,
+        });
+        expect(res.status).toBe(400);
+      }
+    });
+  });
+
+  describe("REG-12 (#153): mode FFA, édition atomique du roster (PUT) et garde-fou check-in", () => {
+    it("REG-12: en mode FFA, autorise l'inscription solo (avec ou sans name distinct) et refuse les coéquipiers (400 FFA_NO_TEAMMATES)", async () => {
+      db.current!.tables.tournaments![0]!.is_registration_open = true;
+      db.current!.tables.tournaments![0]!.participation_mode = "FFA";
+      db.current!.tables.tournaments![0]!.player_id_type = "NONE";
+
+      const withTeammates = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "ffa-bad" },
+        body: {
+          name: "SoloPlayer",
+          captain_ingame_name: "SoloPlayer",
+          members: [{ ingame_name: "Duo" }],
+        },
+      });
+      expect(withTeammates.status).toBe(400);
+      expect(withTeammates.body).toMatchObject({ code: "FFA_NO_TEAMMATES" });
+
+      const solo = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "ffa-ok" },
+        body: {
+          captain_ingame_name: "MKLeo",
+        },
+      });
+      expect(solo.status).toBe(201);
+      expect(db.current!.tables.teams!.some((t) => t.name === "MKLeo" && t.captain_discord_id === "ffa-ok")).toBe(true);
+    });
+
+    it("REG-12 / CHK-06: PUT met à jour le roster atomiquement et débloque le check-in", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.participation_mode = "TEAM";
+      tourney.team_size = 3;
+      tourney.player_id_type = "RIOT_ID";
+      tourney.player_id_required = true;
+      tourney.checkin_start_at = new Date(Date.now() - 60_000).toISOString();
+      tourney.checkin_end_at = new Date(Date.now() + 3_600_000).toISOString();
+
+      db.current!.tables.team_members = [
+        { id: "m-cap-1", team_id: TEAM_1, user_id: "cap-1", ingame_name: "Shiver", friend_code: "Shiver#1", is_captain: true },
+      ];
+
+      // Avant édition : check-in refusé (1/3)
+      const blockedCheckin = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/checkin`,
+        headers: { "x-discord-user-id": "cap-1" },
+      });
+      expect(blockedCheckin.status).toBe(400);
+      expect(blockedCheckin.body).toMatchObject({ code: "ROSTER_TOO_SMALL", current: 1, required: 3 });
+
+      // Édition du roster pour ajouter 2 coéquipiers + 1 remplaçant (4/3)
+      const editRes = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: {
+          captain_ingame_name: "ShiverUpdated",
+          captain_friend_code: "Shiver#EUW",
+          members: [
+            { ingame_name: "Frye", friend_code: "Frye#EUW" },
+            { ingame_name: "BigMan", friend_code: "BigMan#EUW" },
+            { ingame_name: "Sub1", friend_code: "Sub1#EUW" },
+          ],
+        },
+      });
+      expect(editRes.status).toBe(200);
+      expect(db.current!.tables.team_members!.filter((m) => m.team_id === TEAM_1)).toHaveLength(4);
+
+      // Après édition : check-in accepté
+      const okCheckin = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/checkin`,
+        headers: { "x-discord-user-id": "cap-1" },
+      });
+      expect(okCheckin.status).toBe(200);
+      expect(db.current!.tables.teams!.find((t) => t.id === TEAM_1)?.is_checked_in).toBe(true);
+    });
+
+    it("REG-12 / SEC-30: PUT refuse sans identité (401), un non-capitaine (404), ou un tournoi ACTIVE/COMPLETED/ARCHIVED (400 ROSTER_LOCKED)", async () => {
+      const noAuth = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        body: { captain_ingame_name: "X", members: [] },
+      });
+      expect(noAuth.status).toBe(401);
+
+      const outsider = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "stranger" },
+        body: { captain_ingame_name: "X", members: [] },
+      });
+      expect(outsider.status).toBe(404);
+      expect(outsider.body).toMatchObject({ code: "TEAM_NOT_FOUND" });
+
+      for (const lockedStatus of ["ACTIVE", "COMPLETED", "ARCHIVED"]) {
+        db.current!.tables.tournaments![0]!.status = lockedStatus;
+        const locked = await callRoute(playerRouter, {
+          method: "PUT",
+          path: `/tournaments/${T_WEB}/register`,
+          headers: { "x-discord-user-id": "cap-1" },
+          body: { captain_ingame_name: "X", members: [] },
+        });
+        expect(locked.status).toBe(400);
+        expect(locked.body).toMatchObject({ code: "ROSTER_LOCKED" });
+      }
+    });
+
+    it("REG-12 / CHK-06: une équipe déjà check-in qui passe sous team_size renvoie 409 CHECKIN_INVALIDATION_REQUIRED par défaut, puis invalide le check-in et retire la présence Discord sur confirmation", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.participation_mode = "TEAM";
+      tourney.team_size = 3;
+      tourney.checkin_mode = "ENABLED";
+      db.current!.tables.teams![1]!.captain_discord_id = "123456789012345678"; // cap-2 snowflake valide
+      db.current!.tables.teams![1]!.is_checked_in = true;
+      db.current!.tables.team_members = [
+        { id: "m-1", team_id: TEAM_2, user_id: "123456789012345678", ingame_name: "Cap2", friend_code: "", is_captain: true },
+        { id: "m-2", team_id: TEAM_2, user_id: null, ingame_name: "Mate1", friend_code: "", is_captain: false },
+        { id: "m-3", team_id: TEAM_2, user_id: null, ingame_name: "Mate2", friend_code: "", is_captain: false },
+      ];
+      db.current!.tables.organization_integrations = [
+        { id: "int-d", organization_id: ORG_ID, provider: "DISCORD", external_id: "111111111111111111", enabled: true, status: "CONNECTED", config: {} },
+      ];
+      const fakeClient = { guilds: { fetch: vi.fn() } };
+
+      // Sans confirmation explicite : 409, aucune écriture, check-in préservé
+      const refused = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "123456789012345678" },
+        body: {
+          captain_ingame_name: "Cap2",
+          members: [{ ingame_name: "Mate1" }],
+        },
+        locals: { discordClient: fakeClient },
+      });
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: "CHECKIN_INVALIDATION_REQUIRED", current: 2, required: 3 });
+      expect(db.current!.tables.teams![1]!.is_checked_in).toBe(true);
+      expect(db.current!.tables.team_members!.filter((m) => m.team_id === TEAM_2)).toHaveLength(3);
+      expect(removePresence).not.toHaveBeenCalled();
+
+      // Avec confirm_checkin_invalidation: true : met à jour le roster, repasse is_checked_in = false et retire la présence Discord
+      const confirmed = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "123456789012345678" },
+        body: {
+          captain_ingame_name: "Cap2",
+          members: [{ ingame_name: "Mate1" }],
+          confirm_checkin_invalidation: true,
+        },
+        locals: { discordClient: fakeClient },
+      });
+      expect(confirmed.status).toBe(200);
+      expect(confirmed.body).toMatchObject({ is_checked_in: false, checkin_invalidated: true });
+      expect(db.current!.tables.teams![1]!.is_checked_in).toBe(false);
+      expect(db.current!.tables.team_members!.filter((m) => m.team_id === TEAM_2)).toHaveLength(2);
+      expect(removePresence).toHaveBeenCalledTimes(1);
+    });
+
+    it("REG-12: avec checkin_mode = DISABLED, éditer le roster sous team_size ne demande pas d'invalidation de check-in", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.participation_mode = "TEAM";
+      tourney.team_size = 4;
+      tourney.checkin_mode = "DISABLED";
+      db.current!.tables.teams![1]!.is_checked_in = true;
+
+      const res = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-2" },
+        body: {
+          captain_ingame_name: "SoloCap",
+          members: [],
+        },
+      });
+      expect(res.status).toBe(200);
+      expect(db.current!.tables.teams![1]!.is_checked_in).toBe(true);
+    });
+
+    it("REG-12: si la RPC replace_team_members échoue, le roster existant reste intact et 500 est renvoyé", async () => {
+      db.current!.tables.team_members = [
+        { id: "m-orig", team_id: TEAM_1, user_id: "cap-1", ingame_name: "Original", friend_code: "", is_captain: true },
+      ];
+      db.current!.tableErrors.team_members = { code: "08006", message: "db error" };
+
+      const res = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: {
+          captain_ingame_name: "NewName",
+          members: [{ ingame_name: "Sub" }],
+        },
+      });
+      expect(res.status).toBe(500);
+      expect(db.current!.tables.team_members).toHaveLength(1);
+      expect(db.current!.tables.team_members![0]!.ingame_name).toBe("Original");
+    });
   });
 });
 

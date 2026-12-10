@@ -1,14 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { Client } from "discord.js";
 import { Router, type Request } from "express";
 import {
   canPerform,
+  getRequiredTeamSize,
+  isSyntheticDiscordId,
   MAX_FAKE_TEAMS,
+  resolveTournamentPlayerIdConfig,
+  TEAM_NAME_MAX_LENGTH,
+  validatePlayerIdentifier,
   WebRegisterTeamSchema,
   WebReportScoreSchema,
+  WebUpdateRosterSchema,
   type IntegrationWarning,
 } from "@hub/shared";
 import { supabase } from "../lib/supabase";
+import { logger } from "../utils/logger";
 import { sendServerError } from "../utils/serverError";
+import { removePresence } from "../services/CaptainPresenceService";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { LeaderboardService } from "../services/LeaderboardService";
 import { ScoreService, type MatchCompletionSource } from "../services/ScoreService";
@@ -20,6 +29,57 @@ import { resolveActiveDiscordGuild } from "../utils/tenant";
 const UNIQUE_VIOLATION = "23505";
 
 export const playerRouter = Router();
+
+interface NormalizedRosterMember {
+  ingame_name: string;
+  friend_code: string;
+}
+
+type RosterValidationResult =
+  | { ok: true; captainFriendCode: string; members: NormalizedRosterMember[] }
+  | { ok: false; status: 400; code: string; error: string };
+
+/** REG-11 / REG-12 : valide le mode FFA/TEAM et les identifiants joueur selon la config opt-in du tournoi. */
+function validateWebRosterPayload(
+  tournament: Record<string, unknown>,
+  input: {
+    captain_friend_code: string;
+    members: readonly { ingame_name: string; friend_code: string }[];
+  },
+): RosterValidationResult {
+  if (tournament.participation_mode === "FFA" && input.members.length > 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: "FFA_NO_TEAMMATES",
+      error: "Ce tournoi est en mode solo (FFA) : aucun coéquipier n'est autorisé.",
+    };
+  }
+
+  const playerIdConfig = resolveTournamentPlayerIdConfig(tournament);
+  const captainIdCheck = validatePlayerIdentifier(input.captain_friend_code, playerIdConfig);
+  if (!captainIdCheck.ok) {
+    return { ok: false, status: 400, code: captainIdCheck.code, error: captainIdCheck.message };
+  }
+
+  const normalizedMembers: NormalizedRosterMember[] = [];
+  for (const member of input.members) {
+    const memberIdCheck = validatePlayerIdentifier(member.friend_code, playerIdConfig);
+    if (!memberIdCheck.ok) {
+      return { ok: false, status: 400, code: memberIdCheck.code, error: memberIdCheck.message };
+    }
+    normalizedMembers.push({
+      ingame_name: member.ingame_name,
+      friend_code: memberIdCheck.value,
+    });
+  }
+
+  return {
+    ok: true,
+    captainFriendCode: captainIdCheck.value,
+    members: normalizedMembers,
+  };
+}
 
 /**
  * Identité de l'appelant. CLN-05 : la confiance en `x-discord-user-id` ne tient QUE parce que
@@ -170,6 +230,20 @@ playerRouter.post("/tournaments/:tournamentId/register", async (req, res) => {
       });
     }
 
+    const isFfa = tRow.participation_mode === "FFA";
+    const resolvedTeamName = isFfa ? (parsed.data.name ?? parsed.data.captain_ingame_name) : parsed.data.name;
+    if (!resolvedTeamName) {
+      return res.status(400).json({ error: "Le nom de l'équipe est obligatoire" });
+    }
+    if (resolvedTeamName.length > TEAM_NAME_MAX_LENGTH) {
+      return res.status(400).json({ error: `Le nom ne peut pas dépasser ${TEAM_NAME_MAX_LENGTH} caractères.` });
+    }
+
+    const rosterValidation = validateWebRosterPayload(tRow, parsed.data);
+    if (!rosterValidation.ok) {
+      return res.status(rosterValidation.status).json({ error: rosterValidation.error, code: rosterValidation.code });
+    }
+
     // PERF-02 / DAT-01 / REG-09: contrôles par count() ciblés avec propagation stricte des erreurs DB.
     const { count: teamCount, error: countErr } = await supabase
       .from("teams")
@@ -190,16 +264,16 @@ playerRouter.post("/tournaments/:tournamentId/register", async (req, res) => {
     // REG-10 : PostgREST traduit `*` en joker `%` dans `ilike`. Si le nom contient `*`, comparer en mémoire
     // sur la seule colonne `name` au lieu de laisser `*` correspondre à toutes les équipes existantes.
     let nameTaken = false;
-    if (parsed.data.name.includes("*")) {
+    if (resolvedTeamName.includes("*")) {
       const { data: existingNames, error: namesErr } = await supabase
         .from("teams")
         .select("name")
         .eq("tournament_id", tournamentId);
       if (namesErr) throw namesErr;
-      const needle = parsed.data.name.toLowerCase();
+      const needle = resolvedTeamName.toLowerCase();
       nameTaken = ((existingNames ?? []) as { name?: string }[]).some((row) => row.name?.toLowerCase() === needle);
     } else {
-      const escapedName = parsed.data.name.replace(/[\\%_]/g, (c) => `\\${c}`);
+      const escapedName = resolvedTeamName.replace(/[\\%_]/g, (c) => `\\${c}`);
       const nameCountRes = await supabase
         .from("teams")
         .select("id", { count: "exact", head: true })
@@ -223,7 +297,7 @@ playerRouter.post("/tournaments/:tournamentId/register", async (req, res) => {
     const newTeam = {
       id: teamId,
       tournament_id: tournamentId,
-      name: parsed.data.name,
+      name: resolvedTeamName,
       captain_discord_id: callerId,
       is_checked_in: isCheckedIn,
       created_at: now,
@@ -245,11 +319,11 @@ playerRouter.post("/tournaments/:tournamentId/register", async (req, res) => {
         team_id: teamId,
         user_id: callerId,
         ingame_name: parsed.data.captain_ingame_name,
-        friend_code: parsed.data.captain_friend_code,
+        friend_code: rosterValidation.captainFriendCode,
         is_captain: true,
         created_at: now,
       },
-      ...parsed.data.members.map((m) => ({
+      ...rosterValidation.members.map((m) => ({
         id: randomUUID(),
         team_id: teamId,
         user_id: null,
@@ -280,6 +354,143 @@ playerRouter.post("/tournaments/:tournamentId/register", async (req, res) => {
     return res.status(201).json({ ...newTeam, team_members: memberRows, integrationWarnings });
   } catch (error: unknown) {
     return sendServerError(res, error, "PlayerRouter.registerTeam");
+  }
+});
+
+// PUT /api/player/tournaments/:tournamentId/register — Édition atomique du roster par le capitaine avant lancement (REG-12 / SEC-30)
+playerRouter.put("/tournaments/:tournamentId/register", async (req, res) => {
+  try {
+    const callerId = getCallerId(req);
+    if (!callerId) {
+      return res.status(401).json({ error: "User identity required", code: "NOT_LOGGED_IN" });
+    }
+
+    const parsed = WebUpdateRosterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid payload" });
+    }
+
+    const { tournamentId } = req.params;
+    const { data: tournament, error: tourneyErr } = await supabase
+      .from("tournaments")
+      .select("*")
+      .eq("id", tournamentId)
+      .maybeSingle();
+    if (tourneyErr) throw tourneyErr;
+    const tRow = tournament as Record<string, unknown> | null;
+    if (!tRow) {
+      return res.status(404).json({ error: "Tournament not found" });
+    }
+
+    if (tRow.status !== "DRAFT" && tRow.status !== "REGISTRATION") {
+      return res.status(400).json({
+        error: "Impossible de modifier le roster une fois le tournoi lancé.",
+        code: "ROSTER_LOCKED",
+      });
+    }
+
+    const rosterValidation = validateWebRosterPayload(tRow, parsed.data);
+    if (!rosterValidation.ok) {
+      return res.status(rosterValidation.status).json({ error: rosterValidation.error, code: rosterValidation.code });
+    }
+
+    // SEC-30 : seul le capitaine inscrit pour ce tournoi peut modifier son propre roster
+    const { data: team, error: teamErr } = await supabase
+      .from("teams")
+      .select("*")
+      .eq("tournament_id", tournamentId)
+      .eq("captain_discord_id", callerId)
+      .maybeSingle();
+    if (teamErr) throw teamErr;
+    const teamRow = team as Record<string, unknown> | null;
+    if (!teamRow || typeof teamRow.id !== "string") {
+      return res.status(404).json({ error: "Aucune équipe inscrite trouvée pour ce capitaine.", code: "TEAM_NOT_FOUND" });
+    }
+
+    const totalMembers = 1 + rosterValidation.members.length;
+    const requiredSize = getRequiredTeamSize({
+      participation_mode: tRow.participation_mode === "FFA" ? "FFA" : "TEAM",
+      team_size: typeof tRow.team_size === "number" ? tRow.team_size : null,
+    });
+    const needsCheckinInvalidation =
+      teamRow.is_checked_in === true &&
+      tRow.checkin_mode !== "DISABLED" &&
+      requiredSize !== null &&
+      totalMembers < requiredSize;
+
+    if (needsCheckinInvalidation && !parsed.data.confirm_checkin_invalidation) {
+      return res.status(409).json({
+        error: `Votre équipe est déjà check-in (${totalMembers}/${requiredSize} joueurs) : confirmez l'invalidation du check-in pour enregistrer un effectif incomplet.`,
+        code: "CHECKIN_INVALIDATION_REQUIRED",
+        current: totalMembers,
+        required: requiredSize,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const memberRows = [
+      {
+        id: randomUUID(),
+        team_id: teamRow.id,
+        user_id: callerId,
+        ingame_name: parsed.data.captain_ingame_name,
+        friend_code: rosterValidation.captainFriendCode,
+        is_captain: true,
+        created_at: now,
+      },
+      ...rosterValidation.members.map((m) => ({
+        id: randomUUID(),
+        team_id: teamRow.id,
+        user_id: null,
+        ingame_name: m.ingame_name,
+        friend_code: m.friend_code,
+        is_captain: false,
+        created_at: now,
+      })),
+    ];
+
+    // REG-12 : remplacement transactionnel via RPC PostgreSQL (aucun roster partiel ou vidé en cas d'échec)
+    const { data: replacedMembers, error: replaceErr } = await supabase.rpc("replace_team_members", {
+      p_team_id: teamRow.id,
+      p_members: memberRows,
+    });
+    if (replaceErr) throw replaceErr;
+
+    const nextCheckedIn = needsCheckinInvalidation ? false : Boolean(teamRow.is_checked_in);
+    const teamPatch: Record<string, unknown> = needsCheckinInvalidation
+      ? { is_checked_in: false, updated_at: now }
+      : { updated_at: now };
+
+    const { error: teamUpdateErr } = await supabase.from("teams").update(teamPatch).eq("id", teamRow.id);
+    if (teamUpdateErr) throw teamUpdateErr;
+
+    if (needsCheckinInvalidation && !isSyntheticDiscordId(callerId)) {
+      const organizationId = typeof tRow.organization_id === "string" ? tRow.organization_id : null;
+      const activeGuildId = await resolveActiveDiscordGuild(organizationId);
+      const discordClient = activeGuildId ? (req.app?.locals?.discordClient as Client | undefined) : undefined;
+      if (discordClient) {
+        try {
+          await removePresence(discordClient, {
+            id: teamRow.id,
+            tournament_id: tournamentId,
+            name: typeof teamRow.name === "string" ? teamRow.name : "",
+            captain_discord_id: callerId,
+          });
+        } catch (presenceErr: unknown) {
+          logger.warn("[PlayerRouter.updateRoster] Failed to remove Discord captain presence:", presenceErr);
+        }
+      }
+    }
+
+    return res.status(200).json({
+      ...teamRow,
+      is_checked_in: nextCheckedIn,
+      updated_at: now,
+      team_members: replacedMembers ?? memberRows,
+      checkin_invalidated: needsCheckinInvalidation,
+    });
+  } catch (error: unknown) {
+    return sendServerError(res, error, "PlayerRouter.updateRoster");
   }
 });
 
