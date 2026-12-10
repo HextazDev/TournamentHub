@@ -19,6 +19,7 @@ export const GAME_TYPE_MAX_LENGTH = 50;
 export const MATCH_FORMAT_SUMMARY_MAX_LENGTH = 120;
 export const PLAYER_ID_LABEL_MAX_LENGTH = 50;
 export const PLAYER_IDENTIFIER_MAX_LENGTH = 50;
+export const TEAM_NAME_MAX_LENGTH = 32;
 export const TEAM_SIZE_MIN = 1;
 export const TEAM_SIZE_MAX = 20;
 
@@ -77,6 +78,24 @@ export function resolveTournamentPlayerIdConfig(tournament: {
     type,
     label,
     required: tournament.player_id_required === true,
+  };
+}
+
+/** Normalise les 3 colonnes player_id_* selon la règle opt-in (source unique API + formulaire, AUD-SHD-01). */
+export function normalizeTournamentPlayerIdFields(input: {
+  player_id_type: PlayerIdType;
+  player_id_label?: string | null | undefined;
+  player_id_required?: boolean | undefined;
+}): {
+  player_id_type: PlayerIdType;
+  player_id_label: string | null;
+  player_id_required: boolean;
+} {
+  const trimmedLabel = typeof input.player_id_label === "string" ? input.player_id_label.trim() : "";
+  return {
+    player_id_type: input.player_id_type,
+    player_id_label: input.player_id_type === "CUSTOM" && trimmedLabel.length > 0 ? trimmedLabel : null,
+    player_id_required: input.player_id_type === "NONE" ? false : Boolean(input.player_id_required),
   };
 }
 
@@ -781,8 +800,11 @@ export const CreateTournamentSchema = z
     ...data,
     team_size: data.participation_mode === "FFA" ? null : (data.team_size ?? null),
     match_format_summary: data.match_format_summary ?? null,
-    player_id_label: data.player_id_type === "CUSTOM" ? (data.player_id_label ?? null) : null,
-    player_id_required: data.player_id_type === "NONE" ? false : data.player_id_required,
+    ...normalizeTournamentPlayerIdFields({
+      player_id_type: data.player_id_type,
+      player_id_label: data.player_id_label,
+      player_id_required: data.player_id_required,
+    }),
   }));
 export type CreateTournamentInput = z.infer<typeof CreateTournamentSchema>;
 
@@ -903,7 +925,7 @@ const SafeTeamNameSchema = z
   .string()
   .trim()
   .min(1, "Le nom de l'équipe est obligatoire")
-  .max(32, "Le nom de l'équipe ne peut pas dépasser 32 caractères")
+  .max(TEAM_NAME_MAX_LENGTH, `Le nom de l'équipe ne peut pas dépasser ${TEAM_NAME_MAX_LENGTH} caractères`)
   .refine((value) => !CONTROL_CHAR_REGEX.test(value), "Le nom de l'équipe contient des caractères invalides");
 
 const SafeIngameNameSchema = z
@@ -925,6 +947,11 @@ const WebRosterMemberSchema = z.object({
   friend_code: OptionalPlayerIdentifierSchema,
 });
 
+const WebUpdateRosterMemberSchema = WebRosterMemberSchema.extend({
+  /** Identifiant existant du coéquipier (utilisé uniquement pour préserver son user_id Discord côté serveur, AUD-DAT-02). */
+  id: z.string().uuid().optional(),
+});
+
 /** Inscription autonome d'une équipe ou d'un participant FFA depuis le portail Web (INT-02 / REG-11 / REG-12). */
 export const WebRegisterTeamSchema = z.object({
   /** Jeton du lien de partage : donne accès à l'inscription d'un tournoi privé (RFC, décision 3). */
@@ -940,7 +967,7 @@ export type WebRegisterTeamInput = z.infer<typeof WebRegisterTeamSchema>;
 export const WebUpdateRosterSchema = z.object({
   captain_ingame_name: SafeIngameNameSchema,
   captain_friend_code: OptionalPlayerIdentifierSchema,
-  members: z.array(WebRosterMemberSchema).max(WEB_TEAM_MEMBERS_MAX).default([]),
+  members: z.array(WebUpdateRosterMemberSchema).max(WEB_TEAM_MEMBERS_MAX).default([]),
   confirm_checkin_invalidation: z.boolean().optional().default(false),
 });
 export type WebUpdateRosterInput = z.infer<typeof WebUpdateRosterSchema>;
@@ -982,8 +1009,7 @@ export const ForceScoreSchema = z.object({
 });
 export type ForceScoreInput = z.infer<typeof ForceScoreSchema>;
 
-// Bornes alignées sur le schéma SQL (`teams.name VARCHAR(32)`, `team_members` VARCHAR(50) / VARCHAR(25)).
-export const TEAM_NAME_MAX_LENGTH = 32;
+// Plafond de membres sur les routes back-office (`POST /api/teams`, `PUT /api/teams/:id`).
 export const TEAM_MEMBERS_MAX = 10;
 
 /**

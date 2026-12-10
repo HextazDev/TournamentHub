@@ -30,23 +30,25 @@ import {
 } from "@hub/shared";
 import { botApiFetch } from "@/utils/api";
 import { useTranslation } from "@/i18n/LanguageContext";
-import type { TranslationKey } from "@/i18n/types";
 import { useToast } from "@/context/ToastContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
+import { CheckinInvalidationModal } from "@/components/CheckinInvalidationModal";
+import {
+  buildEditDraftFromTeam,
+  buildInitialTeammates,
+  countFilledMembers,
+  getCurrentRosterCount,
+  normalizeTeammates,
+  resolvePlayerIdPlaceholder,
+  shouldConfirmCheckinInvalidation,
+  type CaptainTeamInfo,
+  type CaptainTeamMember,
+  type MemberDraft,
+  type PendingInvalidationState,
+  type RosterUpdatePayload,
+} from "@/lib/webRosterForm";
 
-export interface CaptainTeamMember {
-  id: string;
-  ingame_name: string;
-  friend_code: string;
-  is_captain: boolean;
-}
-
-export interface CaptainTeamInfo {
-  id: string;
-  name: string;
-  is_checked_in: boolean;
-  members: CaptainTeamMember[];
-}
+export type { CaptainTeamInfo, CaptainTeamMember };
 
 export interface CaptainMatch {
   id: string;
@@ -56,45 +58,6 @@ export interface CaptainMatch {
   team2_name: string;
   team1_score: number;
   team2_score: number;
-}
-
-interface MemberDraft {
-  id: string;
-  ingame_name: string;
-  friend_code: string;
-}
-
-interface PendingInvalidationState {
-  current: number;
-  required: number;
-  payload: {
-    captain_ingame_name: string;
-    captain_friend_code: string;
-    members: { ingame_name: string; friend_code: string }[];
-  };
-}
-
-const PLAYER_ID_PLACEHOLDER_KEYS: Readonly<Record<Exclude<PlayerIdType, "NONE" | "CUSTOM">, TranslationKey>> = {
-  SWITCH_FC: "playerActions.playerIdPlaceholder_SWITCH_FC",
-  RIOT_ID: "playerActions.playerIdPlaceholder_RIOT_ID",
-  EPIC_ID: "playerActions.playerIdPlaceholder_EPIC_ID",
-  STEAM_ID: "playerActions.playerIdPlaceholder_STEAM_ID",
-  PSN: "playerActions.playerIdPlaceholder_PSN",
-  XBOX_GT: "playerActions.playerIdPlaceholder_XBOX_GT",
-};
-
-function buildInitialTeammates(
-  participationMode: ParticipationMode,
-  teamSize: number | null,
-  prefix: string,
-): MemberDraft[] {
-  if (participationMode === "FFA") return [];
-  const requiredTeammates = typeof teamSize === "number" && teamSize > 1 ? Math.min(teamSize - 1, WEB_TEAM_MEMBERS_MAX) : 0;
-  return Array.from({ length: requiredTeammates }, (_, idx) => ({
-    id: `${prefix}-${idx}`,
-    ingame_name: "",
-    friend_code: "",
-  }));
 }
 
 export function WebPlayerActions({
@@ -159,19 +122,7 @@ export function WebPlayerActions({
   const showPlayerIdField = playerIdType !== "NONE";
   const isSwitchFriendCode = playerIdType === "SWITCH_FC";
   const playerIdInputMaxLength = isSwitchFriendCode ? 17 : PLAYER_IDENTIFIER_MAX_LENGTH;
-
-  const basePlayerIdPlaceholder = (() => {
-    if (playerIdType === "NONE") return "";
-    if (playerIdType === "CUSTOM") {
-      return t("playerActions.playerIdPlaceholder_CUSTOM", { label: playerIdLabel || "" });
-    }
-    return t(PLAYER_ID_PLACEHOLDER_KEYS[playerIdType]);
-  })();
-
-  const playerIdPlaceholder =
-    showPlayerIdField && !playerIdRequired
-      ? `${basePlayerIdPlaceholder} ${t("playerActions.playerIdOptionalSuffix")}`
-      : basePlayerIdPlaceholder;
+  const playerIdPlaceholder = resolvePlayerIdPlaceholder(playerIdType, playerIdLabel, playerIdRequired, t);
 
   const makeRowId = (prefix: string) => {
     nextMemberId.current += 1;
@@ -196,43 +147,18 @@ export function WebPlayerActions({
     setter((prev) => prev.filter((member) => member.id !== id));
   };
 
-  const normalizeTeammates = (drafts: MemberDraft[]) =>
-    isTeamMode
-      ? drafts
-          .map((m) => ({
-            ingame_name: m.ingame_name.trim(),
-            friend_code: showPlayerIdField ? m.friend_code.trim() : "",
-          }))
-          .filter((m) => m.ingame_name.length > 0 || m.friend_code.length > 0)
-      : [];
-
-  // Compteur en direct sur le formulaire d'inscription (capitaine + coéquipiers renseignés)
-  const registerFilledCount =
-    (captainIngameName.trim().length > 0 ? 1 : 0) +
-    members.filter((m) => m.ingame_name.trim().length > 0).length;
-
-  // Compteur en direct sur le formulaire d'édition (capitaine + coéquipiers renseignés)
-  const editFilledCount =
-    (editCaptainName.trim().length > 0 ? 1 : 0) +
-    editMembers.filter((m) => m.ingame_name.trim().length > 0).length;
-
-  const currentRosterCount = captainTeam ? Math.max(captainTeam.members.length, 1) : 0;
+  const registerFilledCount = countFilledMembers(captainIngameName, members);
+  const editFilledCount = countFilledMembers(editCaptainName, editMembers);
+  const currentRosterCount = getCurrentRosterCount(captainTeam);
   const isRosterIncomplete =
     isTeamMode && requiredTeamSize !== null && captainTeam !== null && currentRosterCount < requiredTeamSize;
 
   const startEditingRoster = () => {
     if (!captainTeam) return;
-    const captainRow = captainTeam.members.find((m) => m.is_captain) ?? captainTeam.members[0];
-    const teammateRows = captainTeam.members.filter((m) => m !== captainRow);
-    setEditCaptainName(captainRow?.ingame_name ?? captainTeam.name);
-    setEditCaptainId(captainRow?.friend_code ?? "");
-    setEditMembers(
-      teammateRows.map((m) => ({
-        id: m.id,
-        ingame_name: m.ingame_name,
-        friend_code: m.friend_code,
-      })),
-    );
+    const draft = buildEditDraftFromTeam(captainTeam);
+    setEditCaptainName(draft.captainName);
+    setEditCaptainId(draft.captainId);
+    setEditMembers(draft.members);
     setIsEditingRoster(true);
   };
 
@@ -245,7 +171,7 @@ export function WebPlayerActions({
     if (!trimmedTeamName || !trimmedCaptainName) return;
     if (showPlayerIdField && playerIdRequired && !trimmedCaptainId) return;
 
-    const normalizedMembers = normalizeTeammates(members);
+    const normalizedMembers = normalizeTeammates(members, { isTeamMode, showPlayerIdField });
     setLoading(true);
     try {
       const res = await botApiFetch(`/api/player/tournaments/${tournamentId}/register`, {
@@ -276,7 +202,7 @@ export function WebPlayerActions({
   };
 
   const sendRosterUpdate = async (
-    payload: PendingInvalidationState["payload"],
+    payload: RosterUpdatePayload,
     confirmCheckinInvalidation: boolean,
   ) => {
     setLoading(true);
@@ -328,6 +254,9 @@ export function WebPlayerActions({
       );
       router.refresh();
     } catch (err: unknown) {
+      if (confirmCheckinInvalidation) {
+        setPendingInvalidation(null);
+      }
       toast.error(t("feedback.genericError", { message: getErrorMessage(err) ?? t("common.unknown") }));
     } finally {
       setLoading(false);
@@ -341,8 +270,12 @@ export function WebPlayerActions({
     if (!trimmedCaptainName) return;
     if (showPlayerIdField && playerIdRequired && !trimmedCaptainId) return;
 
-    const normalizedMembers = normalizeTeammates(editMembers);
-    const payload = {
+    const normalizedMembers = normalizeTeammates(editMembers, {
+      isTeamMode,
+      showPlayerIdField,
+      includePersistedId: true,
+    });
+    const payload: RosterUpdatePayload = {
       captain_ingame_name: trimmedCaptainName,
       captain_friend_code: trimmedCaptainId,
       members: normalizedMembers,
@@ -350,10 +283,13 @@ export function WebPlayerActions({
 
     const nextTotal = 1 + normalizedMembers.length;
     if (
-      captainTeam?.is_checked_in &&
-      checkinMode !== "DISABLED" &&
-      requiredTeamSize !== null &&
-      nextTotal < requiredTeamSize
+      shouldConfirmCheckinInvalidation({
+        isCheckedIn: Boolean(captainTeam?.is_checked_in),
+        checkinMode,
+        requiredTeamSize,
+        nextTotal,
+      }) &&
+      requiredTeamSize !== null
     ) {
       setPendingInvalidation({
         current: nextTotal,
@@ -738,7 +674,7 @@ export function WebPlayerActions({
                       type="text"
                       required
                       minLength={1}
-                      maxLength={50}
+                      maxLength={isTeamMode ? 50 : TEAM_NAME_MAX_LENGTH}
                       value={editCaptainName}
                       onChange={(e) => setEditCaptainName(e.target.value)}
                       placeholder={t(
@@ -881,66 +817,15 @@ export function WebPlayerActions({
       )}
 
       {pendingInvalidation && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="checkin-invalidation-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 animate-in fade-in"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="rounded-lg bg-amber-500/15 p-2 text-amber-400 shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 id="checkin-invalidation-modal-title" className="text-lg font-bold text-white">
-                  {t("playerActions.checkinInvalidationModalTitle")}
-                </h3>
-                <p className="text-sm text-slate-300">
-                  {t("playerActions.checkinInvalidationModalDesc", {
-                    current: pendingInvalidation.current,
-                    required: pendingInvalidation.required,
-                  })}
-                </p>
-              </div>
-            </div>
-
-            {!canCheckinNow && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
-                {t("playerActions.checkinInvalidationWindowClosedWarn")}
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2 pt-2">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => sendRosterUpdate(pendingInvalidation.payload, true)}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-amber-600 hover:bg-amber-500 px-4 py-2.5 text-sm font-semibold text-white transition-colors disabled:opacity-50"
-              >
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                {t("playerActions.confirmInvalidateCheckinButton")}
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleUnregister}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 px-4 py-2.5 text-sm font-semibold text-red-300 transition-colors disabled:opacity-50"
-              >
-                <UserMinus className="w-4 h-4" />
-                {t("playerActions.unregisterInsteadButton")}
-              </button>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => setPendingInvalidation(null)}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-200 transition-colors disabled:opacity-50"
-              >
-                {t("playerActions.cancelEditButton")}
-              </button>
-            </div>
-          </div>
-        </div>
+        <CheckinInvalidationModal
+          current={pendingInvalidation.current}
+          required={pendingInvalidation.required}
+          canCheckinNow={canCheckinNow}
+          loading={loading}
+          onConfirmInvalidate={() => sendRosterUpdate(pendingInvalidation.payload, true)}
+          onUnregister={handleUnregister}
+          onCancel={() => setPendingInvalidation(null)}
+        />
       )}
     </div>
   );

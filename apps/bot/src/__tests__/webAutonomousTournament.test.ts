@@ -4,7 +4,14 @@ import { FakeSupabase } from "./helpers/fakeSupabase";
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 const progressTeams = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
-const removePresence = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
+const removePresence = vi.hoisted(() =>
+  vi.fn(async (..._args: unknown[]) => ({ status: "done", nickname: "applied", role: "applied" })),
+);
+const hasPresenceFailure = vi.hoisted(() =>
+  vi.fn((report: { status?: string; nickname?: string; role?: string }) =>
+    report?.status === "done" && (report.nickname === "failed" || report.role === "failed"),
+  ),
+);
 
 vi.mock("../lib/supabase", () => ({
   supabase: {
@@ -27,6 +34,7 @@ vi.mock("../services/LeaderboardService", () => ({
 }));
 vi.mock("../services/CaptainPresenceService", () => ({
   removePresence,
+  hasPresenceFailure,
 }));
 
 import { playerRouter } from "../routes/PlayerRouter";
@@ -1054,7 +1062,11 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
       expect(db.current!.tables.teams![1]!.is_checked_in).toBe(true);
     });
 
-    it("REG-12: si la RPC replace_team_members échoue, le roster existant reste intact et 500 est renvoyé", async () => {
+    it("REG-12 / AUD-DAT-01: si la RPC replace_team_members échoue, le roster ET is_checked_in restent intacts et 500 est renvoyé", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.participation_mode = "TEAM";
+      tourney.team_size = 3;
+      db.current!.tables.teams![0]!.is_checked_in = true;
       db.current!.tables.team_members = [
         { id: "m-orig", team_id: TEAM_1, user_id: "cap-1", ingame_name: "Original", friend_code: "", is_captain: true },
       ];
@@ -1067,11 +1079,193 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
         body: {
           captain_ingame_name: "NewName",
           members: [{ ingame_name: "Sub" }],
+          confirm_checkin_invalidation: true,
         },
       });
       expect(res.status).toBe(500);
       expect(db.current!.tables.team_members).toHaveLength(1);
       expect(db.current!.tables.team_members![0]!.ingame_name).toBe("Original");
+      expect(db.current!.tables.teams![0]!.is_checked_in).toBe(true);
+    });
+
+    it("REG-12 / AUD-FUN-01: en mode FFA, PUT met à jour teams.name, refuse > 32 car., les coéquipiers et les doublons", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.participation_mode = "FFA";
+      tourney.player_id_type = "NONE";
+      db.current!.tables.teams![0]!.name = "MKLeo";
+      db.current!.tables.teams![1]!.name = "Sparg0";
+
+      // Coéquipier refusé en FFA sur PUT
+      const withTeammate = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: { captain_ingame_name: "MKLeo", members: [{ ingame_name: "Duo" }] },
+      });
+      expect(withTeammate.status).toBe(400);
+      expect(withTeammate.body).toMatchObject({ code: "FFA_NO_TEAMMATES" });
+
+      // Pseudo > 32 car. refusé en FFA sur PUT (teams.name VARCHAR(32))
+      const tooLong = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: { captain_ingame_name: "A".repeat(33), members: [] },
+      });
+      expect(tooLong.status).toBe(400);
+
+      // Collision insensible à la casse avec un autre participant -> 409 ALREADY_REGISTERED
+      const collision = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: { captain_ingame_name: "sparg0", members: [] },
+      });
+      expect(collision.status).toBe(409);
+      expect(collision.body).toMatchObject({ code: "ALREADY_REGISTERED" });
+      expect(db.current!.tables.teams![0]!.name).toBe("MKLeo");
+
+      // Changement de casse de son propre pseudo autorisé (ne collisionne pas avec soi-même)
+      const selfCase = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: { captain_ingame_name: "mkleo", members: [] },
+      });
+      expect(selfCase.status).toBe(200);
+      expect(db.current!.tables.teams![0]!.name).toBe("mkleo");
+
+      // Renommage valide -> teams.name et team_members.ingame_name mis à jour atomiquement
+      const renamed = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: { captain_ingame_name: "Sonix", members: [] },
+      });
+      expect(renamed.status).toBe(200);
+      expect(renamed.body).toMatchObject({ name: "Sonix" });
+      expect(db.current!.tables.teams![0]!.name).toBe("Sonix");
+      expect(db.current!.tables.team_members!.find((m) => m.team_id === TEAM_1)?.ingame_name).toBe("Sonix");
+    });
+
+    it("SEC-30 / AUD-SEC-01: un non-capitaine reçoit toujours 404 TEAM_NOT_FOUND sans fuite du statut ni de la config du tournoi privé", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.is_public = false;
+      tourney.status = "ACTIVE";
+      tourney.participation_mode = "FFA";
+      tourney.player_id_type = "SWITCH_FC";
+      tourney.player_id_required = true;
+
+      const probe = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "uninvited-outsider" },
+        body: {
+          captain_ingame_name: "Probe",
+          captain_friend_code: "",
+          members: [{ ingame_name: "Teammate" }],
+        },
+      });
+      expect(probe.status).toBe(404);
+      expect(probe.body).toMatchObject({ code: "TEAM_NOT_FOUND" });
+    });
+
+    it("REG-12 / AUD-DAT-02: PUT préserve le user_id Discord des coéquipiers existants et ignore les IDs étrangers", async () => {
+      const mate1Id = "11111111-1111-4111-8111-111111111111";
+      const foreignMateId = "22222222-2222-4222-8222-222222222222";
+      db.current!.tables.team_members = [
+        { id: "33333333-3333-4333-8333-333333333333", team_id: TEAM_1, user_id: "cap-1", ingame_name: "Cap1", friend_code: "", is_captain: true },
+        { id: mate1Id, team_id: TEAM_1, user_id: "987654321098765432", ingame_name: "MateLinked", friend_code: "", is_captain: false },
+        { id: foreignMateId, team_id: TEAM_2, user_id: "555555555555555555", ingame_name: "OtherTeamMate", friend_code: "", is_captain: false },
+      ];
+
+      const res = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-1" },
+        body: {
+          captain_ingame_name: "Cap1",
+          members: [
+            { id: mate1Id, ingame_name: "MateLinkedRenamed", friend_code: "" },
+            { id: foreignMateId, ingame_name: "AttemptedForeignReuse", friend_code: "" },
+            { ingame_name: "BrandNewSub", friend_code: "" },
+          ],
+        },
+      });
+
+      expect(res.status).toBe(200);
+      const team1Members = db.current!.tables.team_members!.filter((m) => m.team_id === TEAM_1);
+      expect(team1Members).toHaveLength(4);
+      expect(team1Members.find((m) => m.ingame_name === "MateLinkedRenamed")?.user_id).toBe("987654321098765432");
+      expect(team1Members.find((m) => m.ingame_name === "AttemptedForeignReuse")?.user_id).toBeNull();
+      expect(team1Members.find((m) => m.ingame_name === "AttemptedForeignReuse")?.id).not.toBe(foreignMateId);
+      expect(team1Members.find((m) => m.ingame_name === "BrandNewSub")?.user_id).toBeNull();
+    });
+
+    it("REG-12 / AUD-ARC-02: un échec ou une exception de removePresence reste fail-safe et remonte integrationWarnings", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.participation_mode = "TEAM";
+      tourney.team_size = 3;
+      tourney.checkin_mode = "ENABLED";
+      db.current!.tables.teams![1]!.captain_discord_id = "123456789012345678";
+      db.current!.tables.teams![1]!.is_checked_in = true;
+      db.current!.tables.organization_integrations = [
+        { id: "int-d", organization_id: ORG_ID, provider: "DISCORD", external_id: "111111111111111111", enabled: true, status: "CONNECTED", config: {} },
+      ];
+      const fakeClient = { guilds: { fetch: vi.fn() } };
+
+      removePresence.mockRejectedValueOnce(new Error("Discord 50013 Missing Permissions"));
+      const resThrow = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "123456789012345678" },
+        body: { captain_ingame_name: "Cap2", members: [], confirm_checkin_invalidation: true },
+        locals: { discordClient: fakeClient },
+      });
+      expect(resThrow.status).toBe(200);
+      expect(resThrow.body).toMatchObject({
+        is_checked_in: false,
+        checkin_invalidated: true,
+        integrationWarnings: [{ provider: "DISCORD", code: "INTEGRATION_FAILED" }],
+      });
+
+      // Rapport partiel en échec (hasPresenceFailure = true)
+      db.current!.tables.teams![1]!.is_checked_in = true;
+      removePresence.mockResolvedValueOnce({ status: "done", nickname: "applied", role: "failed" });
+      const resFailedReport = await callRoute(playerRouter, {
+        method: "PUT",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "123456789012345678" },
+        body: { captain_ingame_name: "Cap2", members: [], confirm_checkin_invalidation: true },
+        locals: { discordClient: fakeClient },
+      });
+      expect(resFailedReport.status).toBe(200);
+      expect(resFailedReport.body).toMatchObject({
+        integrationWarnings: [{ provider: "DISCORD", code: "INTEGRATION_FAILED" }],
+      });
+    });
+
+    it("REG-12 / AUD-TST-01: POST refuse TEAM sans nom d'équipe et FFA avec pseudo > 32 caractères", async () => {
+      const tourney = db.current!.tables.tournaments![0]!;
+      tourney.is_registration_open = true;
+      tourney.participation_mode = "TEAM";
+
+      const teamNoName = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "cap-noname" },
+        body: { captain_ingame_name: "OnlyNick" },
+      });
+      expect(teamNoName.status).toBe(400);
+
+      tourney.participation_mode = "FFA";
+      const ffaTooLong = await callRoute(playerRouter, {
+        method: "POST",
+        path: `/tournaments/${T_WEB}/register`,
+        headers: { "x-discord-user-id": "ffa-long" },
+        body: { captain_ingame_name: "X".repeat(33) },
+      });
+      expect(ffaTooLong.status).toBe(400);
     });
   });
 });

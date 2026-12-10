@@ -32,21 +32,48 @@ ALTER TABLE team_members
 
 CREATE OR REPLACE FUNCTION public.replace_team_members(
   p_team_id UUID,
-  p_members JSONB
+  p_members JSONB,
+  p_invalidate_checkin BOOLEAN DEFAULT FALSE,
+  p_team_name VARCHAR(32) DEFAULT NULL
 )
 RETURNS SETOF public.team_members
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_tournament_id UUID;
+  v_tournament_status tournament_status;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.teams WHERE id = p_team_id) THEN
+  -- Verrou exclusif sur l'équipe pour sérialiser les éditions concurrentes (REG-12 / AUD-DAT-01)
+  SELECT tournament_id INTO v_tournament_id
+  FROM public.teams
+  WHERE id = p_team_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'Team % not found', p_team_id USING ERRCODE = 'P0002';
+  END IF;
+
+  -- Vérification atomique du statut du tournoi sous verrou (bloque l'édition concurrente au lancement)
+  SELECT status INTO v_tournament_status
+  FROM public.tournaments
+  WHERE id = v_tournament_id;
+
+  IF v_tournament_status IS NULL OR v_tournament_status NOT IN ('DRAFT', 'REGISTRATION') THEN
+    RAISE EXCEPTION 'Tournament % roster is locked', v_tournament_id USING ERRCODE = 'P0001';
   END IF;
 
   IF p_members IS NULL OR jsonb_typeof(p_members) <> 'array' OR jsonb_array_length(p_members) = 0 THEN
     RAISE EXCEPTION 'Members array must be non-empty' USING ERRCODE = '22023';
   END IF;
+
+  UPDATE public.teams
+  SET
+    is_checked_in = CASE WHEN p_invalidate_checkin THEN FALSE ELSE is_checked_in END,
+    name = COALESCE(NULLIF(btrim(p_team_name), ''), name),
+    updated_at = NOW()
+  WHERE id = p_team_id;
 
   DELETE FROM public.team_members WHERE team_id = p_team_id;
 
@@ -65,5 +92,5 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.replace_team_members(UUID, JSONB) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.replace_team_members(UUID, JSONB) TO service_role;
+REVOKE ALL ON FUNCTION public.replace_team_members(UUID, JSONB, BOOLEAN, VARCHAR) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.replace_team_members(UUID, JSONB, BOOLEAN, VARCHAR) TO service_role;

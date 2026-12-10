@@ -143,7 +143,7 @@ describe("translateBotProxyError : ne jamais exposer de HTML brut (ex. Cloudflar
   });
 
   it("REG-11 / REG-12 (#153) : traduit les nouveaux codes d'erreur roster/identifiant en FR et EN", () => {
-    for (const code of ["ROSTER_LOCKED", "FFA_NO_TEAMMATES", "INVALID_FRIEND_CODE", "PLAYER_ID_REQUIRED"] as const) {
+    for (const code of ["ROSTER_LOCKED", "FFA_NO_TEAMMATES", "INVALID_FRIEND_CODE", "INVALID_PLAYER_ID", "PLAYER_ID_REQUIRED"] as const) {
       const fr = translateBotProxyError({
         status: 400,
         isJson: true,

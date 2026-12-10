@@ -97,14 +97,53 @@ export class FakeSupabase {
         return Promise.resolve({ data: null, error: this.tableErrors.team_members });
       }
       const teamId = args.p_team_id;
-      const teamExists = (this.tables.teams ?? []).some((t) => t.id === teamId);
-      if (!teamExists) {
+      const team = (this.tables.teams ?? []).find((t) => t.id === teamId);
+      if (!team) {
         return Promise.resolve({ data: null, error: { message: "team not found", code: "P0002" } });
+      }
+      const tournament = (this.tables.tournaments ?? []).find((t) => t.id === team.tournament_id);
+      if (tournament && tournament.status !== "DRAFT" && tournament.status !== "REGISTRATION") {
+        return Promise.resolve({ data: null, error: { message: "Tournament roster is locked", code: "P0001" } });
       }
       const members = args.p_members;
       if (!Array.isArray(members) || members.length === 0) {
         return Promise.resolve({ data: null, error: { message: "Members array must be non-empty", code: "22023" } });
       }
+      const nextTeamName =
+        typeof args.p_team_name === "string" && args.p_team_name.trim().length > 0 ? args.p_team_name.trim() : null;
+      if (nextTeamName) {
+        const collision = (this.tables.teams ?? []).some(
+          (other) =>
+            other.id !== teamId &&
+            other.tournament_id === team.tournament_id &&
+            typeof other.name === "string" &&
+            other.name.toLowerCase() === nextTeamName.toLowerCase(),
+        );
+        if (collision) {
+          return Promise.resolve({ data: null, error: { message: "duplicate key value violates unique constraint", code: "23505" } });
+        }
+      }
+      const invalidateCheckin = args.p_invalidate_checkin === true;
+      const now = new Date().toISOString();
+      if (invalidateCheckin) {
+        team.is_checked_in = false;
+      }
+      if (nextTeamName) {
+        team.name = nextTeamName;
+      }
+      team.updated_at = now;
+      this.writes.push({
+        table: "teams",
+        op: "update",
+        payload: {
+          ...(invalidateCheckin ? { is_checked_in: false } : {}),
+          ...(nextTeamName ? { name: nextTeamName } : {}),
+          updated_at: now,
+        },
+        filters: [{ column: "id", value: teamId }],
+        affected: 1,
+      });
+
       const current = this.tables.team_members ?? [];
       const kept = current.filter((m) => m.team_id !== teamId);
       const inserted: Row[] = members.map((elem) => {
@@ -116,7 +155,7 @@ export class FakeSupabase {
           ingame_name: record.ingame_name,
           friend_code: typeof record.friend_code === "string" ? record.friend_code : "",
           is_captain: Boolean(record.is_captain),
-          created_at: record.created_at ?? new Date().toISOString(),
+          created_at: record.created_at ?? now,
         };
       });
       this.tables.team_members = [...kept, ...inserted];

@@ -9,6 +9,7 @@ import {
   CreateTournamentSchema,
   LaunchTournamentSchema,
   mergeTournamentDiscordConfig,
+  normalizeTournamentPlayerIdFields,
   readTournamentDiscordConfig,
   resolveTournamentPlayerIdConfig,
   UpdateTournamentSettingsSchema,
@@ -337,14 +338,14 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
     const nextPlayerIdType = player_id_type ?? currentPlayerIdCfg.type;
     const rawNextPlayerIdLabel =
       player_id_label !== undefined ? player_id_label : currentPlayerIdCfg.label;
-    const nextPlayerIdLabel = nextPlayerIdType === "CUSTOM" ? rawNextPlayerIdLabel : null;
-    if (nextPlayerIdType === "CUSTOM" && !nextPlayerIdLabel) {
+    const normalizedPlayerId = normalizeTournamentPlayerIdFields({
+      player_id_type: nextPlayerIdType,
+      player_id_label: rawNextPlayerIdLabel,
+      player_id_required: player_id_required !== undefined ? player_id_required : currentPlayerIdCfg.required,
+    });
+    if (normalizedPlayerId.player_id_type === "CUSTOM" && !normalizedPlayerId.player_id_label) {
       return res.status(400).json({ error: "player_id_label: Le libellé de l'identifiant personnalisé est obligatoire" });
     }
-    const nextPlayerIdRequired =
-      nextPlayerIdType === "NONE"
-        ? false
-        : (player_id_required !== undefined ? player_id_required : currentPlayerIdCfg.required);
 
     const payload: Record<string, unknown> = {
       status: newStatus,
@@ -353,9 +354,7 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
       team_size: nextTeamSize,
       platform: nextPlatform,
       match_format_summary: nextMatchFormatSummary,
-      player_id_type: nextPlayerIdType,
-      player_id_label: nextPlayerIdLabel,
-      player_id_required: nextPlayerIdRequired,
+      ...normalizedPlayerId,
       checkin_mode: resolvedCheckinMode,
       start_at: nextStartAt,
       checkin_start_at: nextCheckinStartAt,

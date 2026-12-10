@@ -4,6 +4,7 @@ import {
   GameTypeSchema,
   MATCH_FORMAT_SUMMARY_MAX_LENGTH,
   MatchFormatSummarySchema,
+  normalizeTournamentPlayerIdFields,
   ParticipationModeSchema,
   PLAYER_ID_LABEL_MAX_LENGTH,
   PlayerIdLabelSchema,
@@ -208,7 +209,6 @@ export function toCompetitiveMetadataPayload(data: CompetitiveMetadataFormValues
   const resolvedTeamSize =
     data.participation_mode === "FFA" || trimmedSize.length === 0 ? null : Number(trimmedSize);
   const trimmedSummary = data.match_format_summary.trim();
-  const trimmedPlayerIdLabel = data.player_id_label.trim();
 
   return {
     game_type: resolvedGameType,
@@ -216,8 +216,10 @@ export function toCompetitiveMetadataPayload(data: CompetitiveMetadataFormValues
     team_size: resolvedTeamSize,
     platform: data.platform,
     match_format_summary: trimmedSummary.length > 0 ? trimmedSummary : null,
-    player_id_type: data.player_id_type,
-    player_id_label: data.player_id_type === "CUSTOM" && trimmedPlayerIdLabel.length > 0 ? trimmedPlayerIdLabel : null,
-    player_id_required: data.player_id_type === "NONE" ? false : data.player_id_required,
+    ...normalizeTournamentPlayerIdFields({
+      player_id_type: data.player_id_type,
+      player_id_label: data.player_id_label,
+      player_id_required: data.player_id_required,
+    }),
   };
 }
