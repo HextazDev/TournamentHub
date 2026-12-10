@@ -8,6 +8,7 @@ import {
   canPerform,
   CreateTournamentSchema,
   DiscordModulesConfigSchema,
+  isDiscordModalModeLocked,
   LaunchTournamentSchema,
   mergeTournamentDiscordConfig,
   normalizeTournamentPlayerIdFields,
@@ -344,7 +345,10 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
         participation_mode: nextParticipationMode,
         team_size: nextTeamSize,
       });
-    } else if (typeof nextTeamSize === "number" && nextTeamSize > 4 && currentDiscordCfg.registration_modal_mode !== "MULTILINE_ROSTER") {
+    } else if (
+      isDiscordModalModeLocked({ participation_mode: nextParticipationMode, team_size: nextTeamSize }) &&
+      currentDiscordCfg.registration_modal_mode !== "MULTILINE_ROSTER"
+    ) {
       discordPatch.registration_modal_mode = "MULTILINE_ROSTER";
     }
     const nextDiscordConfig = mergeTournamentDiscordConfig(currentTournament.discord_config, discordPatch);

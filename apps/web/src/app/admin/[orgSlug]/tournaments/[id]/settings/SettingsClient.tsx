@@ -22,6 +22,7 @@ import {
   type CompetitiveMetadataFormValues,
 } from "@/lib/competitiveMetadataForm";
 import {
+  DISCORD_TEMPLATE_MAX_LENGTH,
   isDiscordSnowflake,
   readTournamentDiscordConfig,
   resolveEffectiveDiscordModalMode,
@@ -29,13 +30,13 @@ import {
   type DiscordModulesConfig,
   type DiscordRegistrationModalMode,
   type DiscordTemplateKey,
-  type ParticipationMode,
   type Tournament,
 } from "@hub/shared";
 import {
   DiscordModularSettings,
   type DiscordTemplatesFormState,
 } from "@/components/admin/DiscordModularSettings";
+import { findOversizedTemplateKeys } from "@/lib/discordModularForm";
 
 interface DiscordOption {
   id: string;
@@ -207,6 +208,15 @@ export function SettingsClient({
 
   const onSubmit = async (data: SettingsFormValues) => {
     setMessage(null);
+
+    if (discordEnabled && findOversizedTemplateKeys(discordTemplates).length > 0) {
+      setMessage({
+        type: 'error',
+        text: t("adminSettingsPage.templateTooLongError", { max: DISCORD_TEMPLATE_MAX_LENGTH }),
+      });
+      return;
+    }
+
     setIsSaving(true);
 
     try {
@@ -499,7 +509,7 @@ export function SettingsClient({
             <DiscordModularSettings
               tournamentName={tournament.name}
               tournamentDescription={tournament.description}
-              participationMode={(selectedParticipationMode === "FFA" ? "FFA" : "TEAM") as ParticipationMode}
+              participationMode={selectedParticipationMode === "FFA" ? "FFA" : "TEAM"}
               teamSize={parsedTeamSize}
               modules={discordModules}
               onModuleChange={handleModuleChange}

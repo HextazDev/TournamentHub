@@ -7,9 +7,12 @@ import {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
-  Interaction,
+  type ButtonInteraction,
+  type Interaction,
+  type ModalSubmitInteraction,
 } from 'discord.js';
 import {
+  DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS,
   TEAM_MEMBERS_MAX,
   TEAM_NAME_MAX_LENGTH,
   getRequiredTeamSize,
@@ -30,7 +33,12 @@ import { logger } from '../utils/logger';
 import { resolveOrganization } from '../utils/tenant';
 import { assertChannelInGuild } from '../utils/discordChannel';
 import { truncateDiscordText } from '../utils/discordText';
-import { NO_DISCORD_MENTIONS, resolveTournamentPublicUrl } from '../utils/discordAnnouncement';
+import {
+  DISCORD_EMBED_DESCRIPTION_MAX_LENGTH,
+  DISCORD_EMBED_TITLE_MAX_LENGTH,
+  NO_DISCORD_MENTIONS,
+  resolveTournamentPublicUrl,
+} from '../utils/discordAnnouncement';
 import { applyPresence } from './CaptainPresenceService';
 import { IntegrationBus } from './IntegrationBus';
 
@@ -151,8 +159,11 @@ function buildRegistrationEmbed(lang: BotLocale, tournament: RegistrationTournam
   }
 
   return {
-    title: tBot(lang, 'registration.embedTitle', { name: sanitizeDiscordMentions(tournamentName) }),
-    description,
+    title: truncateDiscordText(
+      tBot(lang, 'registration.embedTitle', { name: sanitizeDiscordMentions(tournamentName) }),
+      DISCORD_EMBED_TITLE_MAX_LENGTH,
+    ),
+    description: truncateDiscordText(description, DISCORD_EMBED_DESCRIPTION_MAX_LENGTH),
     color: 0x5865F2,
     ...(fields.length > 0 ? { fields } : {}),
     footer: {
@@ -185,11 +196,24 @@ function buildTeamRegisteredEmbed(
       });
 
   return {
-    title: tBot(lang, "registration.newRegistrationAnnouncementTitle", { teamName: safeTeamName }),
-    description,
+    title: truncateDiscordText(
+      tBot(lang, "registration.newRegistrationAnnouncementTitle", { teamName: safeTeamName }),
+      DISCORD_EMBED_TITLE_MAX_LENGTH,
+    ),
+    description: truncateDiscordText(description, DISCORD_EMBED_DESCRIPTION_MAX_LENGTH),
     color: 0x57f287,
     timestamp: new Date().toISOString(),
   };
+}
+
+/** SEC-01 / SEC-26 : vérifie que le tournoi appartient à l'organisation liée au serveur Discord actif. */
+async function isTournamentAuthorizedForGuild(
+  guildId: string | null,
+  tournamentOrgId: string | null | undefined,
+): Promise<boolean> {
+  if (!guildId || !tournamentOrgId) return false;
+  const org = await resolveOrganization(guildId);
+  return Boolean(org && org.discordEnabled && org.id === tournamentOrgId);
 }
 
 function isRegistrationClosed(tournament: Pick<RegistrationTournamentRow, "status" | "start_at" | "start_date" | "checkin_start_at">): boolean {
@@ -356,7 +380,7 @@ export class RegistrationService {
     }
   }
 
-  private static async handleToggleLangButton(interaction: any) {
+  private static async handleToggleLangButton(interaction: ButtonInteraction) {
     const parts = interaction.customId.split('_');
     const tournamentId = parts[3];
     const requestedLang = parts[4];
@@ -369,8 +393,7 @@ export class RegistrationService {
         .eq('id', tournamentId)
         .single();
 
-      const org = interaction.guildId ? await resolveOrganization(interaction.guildId) : null;
-      if (!tournament || !org || !org.discordEnabled || tournament.organization_id !== org.id) {
+      if (!tournament || !(await isTournamentAuthorizedForGuild(interaction.guildId, tournament.organization_id))) {
         return interaction.reply({ content: tBot(targetLang, 'registration.toggleUnauthorized'), ephemeral: true });
       }
 
@@ -385,18 +408,23 @@ export class RegistrationService {
     return interaction.reply({ content: tBot(targetLang, 'common.commandError'), ephemeral: true });
   }
 
-  private static async handleRegisterButton(interaction: any) {
+  private static async handleRegisterButton(interaction: ButtonInteraction) {
     const tournamentId = interaction.customId.split('_').pop();
+    if (!tournamentId) return;
     const lang = await getGuildLanguage(interaction.guildId, tournamentId);
 
     const { data: tournament, error } = await supabase
       .from('tournaments')
-      .select('id, status, start_at, start_date, checkin_start_at, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
+      .select('id, organization_id, status, start_at, start_date, checkin_start_at, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
       .eq('id', tournamentId)
       .single();
 
     if (error || !tournament) {
       return interaction.reply({ content: tBot(lang, 'registration.tournamentNotFound'), ephemeral: true });
+    }
+
+    if (!(await isTournamentAuthorizedForGuild(interaction.guildId, tournament.organization_id))) {
+      return interaction.reply({ content: tBot(lang, 'registration.toggleUnauthorized'), ephemeral: true });
     }
 
     if (isRegistrationClosed(tournament as RegistrationTournamentRow)) {
@@ -454,7 +482,10 @@ export class RegistrationService {
         ),
       );
     } else {
-      const fieldCount = Math.min(4, Math.max(1, typeof tRow.team_size === "number" ? tRow.team_size : 4));
+      const fieldCount = Math.min(
+        DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS,
+        Math.max(1, typeof tRow.team_size === "number" ? tRow.team_size : DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS),
+      );
       const placeholder = formatPlayerInputHint(lang, playerIdCfg);
       const captainLabel =
         playerIdCfg.type === "SWITCH_FC"
@@ -507,18 +538,23 @@ export class RegistrationService {
     await interaction.showModal(modal);
   }
 
-  private static async handleMainModalSubmit(interaction: any) {
+  private static async handleMainModalSubmit(interaction: ModalSubmitInteraction) {
     const tournamentId = interaction.customId.split('_').pop();
+    if (!tournamentId) return;
     const lang = await getGuildLanguage(interaction.guildId, tournamentId);
 
     const { data: tournament, error } = await supabase
       .from('tournaments')
-      .select('id, status, start_at, start_date, checkin_start_at, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
+      .select('id, organization_id, status, start_at, start_date, checkin_start_at, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
       .eq('id', tournamentId)
       .single();
 
     if (error || !tournament) {
       return interaction.reply({ content: tBot(lang, 'registration.tournamentNotFound'), ephemeral: true });
+    }
+
+    if (!(await isTournamentAuthorizedForGuild(interaction.guildId, tournament.organization_id))) {
+      return interaction.reply({ content: tBot(lang, 'registration.toggleUnauthorized'), ephemeral: true });
     }
 
     const tRow = tournament as RegistrationTournamentRow;
@@ -568,7 +604,10 @@ export class RegistrationService {
       }
     } else {
       teamName = interaction.fields.getTextInputValue('team_name').trim();
-      const fieldCount = Math.min(4, Math.max(1, typeof tRow.team_size === "number" ? tRow.team_size : 4));
+      const fieldCount = Math.min(
+        DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS,
+        Math.max(1, typeof tRow.team_size === "number" ? tRow.team_size : DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS),
+      );
       for (let i = 1; i <= fieldCount; i++) {
         let rawVal = "";
         try {
@@ -677,17 +716,22 @@ export class RegistrationService {
     });
   }
 
-  private static async handleSubsButton(interaction: any) {
+  private static async handleSubsButton(interaction: ButtonInteraction) {
     const tournamentId = interaction.customId.split('_').pop();
+    if (!tournamentId) return;
     const lang = await getGuildLanguage(interaction.guildId, tournamentId);
 
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('player_id_type, player_id_label, player_id_required')
+      .select('organization_id, player_id_type, player_id_label, player_id_required')
       .eq('id', tournamentId)
       .single();
 
-    const playerIdCfg = resolveTournamentPlayerIdConfig(tournament ?? {});
+    if (!tournament || !(await isTournamentAuthorizedForGuild(interaction.guildId, tournament.organization_id))) {
+      return interaction.reply({ content: tBot(lang, 'registration.toggleUnauthorized'), ephemeral: true });
+    }
+
+    const playerIdCfg = resolveTournamentPlayerIdConfig(tournament);
     const idDisplay = getPlayerIdDisplay(lang, playerIdCfg);
     const placeholder = formatPlayerInputHint(lang, playerIdCfg);
 
@@ -717,22 +761,28 @@ export class RegistrationService {
     await interaction.showModal(modal);
   }
 
-  private static async handleSkipSubsButton(interaction: any) {
+  private static async handleSkipSubsButton(interaction: ButtonInteraction) {
     const tournamentId = interaction.customId.split('_').pop();
+    if (!tournamentId) return;
     await this.finalizeRegistration(interaction, tournamentId, []);
   }
 
-  private static async handleSubsModalSubmit(interaction: any) {
+  private static async handleSubsModalSubmit(interaction: ModalSubmitInteraction) {
     const tournamentId = interaction.customId.split('_').pop();
+    if (!tournamentId) return;
     const lang = await getGuildLanguage(interaction.guildId, tournamentId);
 
     const { data: tournament } = await supabase
       .from('tournaments')
-      .select('player_id_type, player_id_label, player_id_required')
+      .select('organization_id, player_id_type, player_id_label, player_id_required')
       .eq('id', tournamentId)
       .single();
 
-    const playerIdCfg = resolveTournamentPlayerIdConfig(tournament ?? {});
+    if (!tournament || !(await isTournamentAuthorizedForGuild(interaction.guildId, tournament.organization_id))) {
+      return interaction.reply({ content: tBot(lang, 'registration.toggleUnauthorized'), ephemeral: true });
+    }
+
+    const playerIdCfg = resolveTournamentPlayerIdConfig(tournament);
     const hint = formatPlayerInputHint(lang, playerIdCfg);
 
     const sub1 = interaction.fields.getTextInputValue('sub1');
@@ -763,10 +813,23 @@ export class RegistrationService {
       });
     }
 
+    const cacheKey = `${interaction.user.id}_${tournamentId}`;
+    const cachedData = registrationCache.get(cacheKey);
+    if (cachedData && cachedData.players.length + parsedSubs.length > TEAM_MEMBERS_MAX) {
+      return interaction.reply({
+        content: tBot(lang, 'registration.rosterMaxExceeded', { max: TEAM_MEMBERS_MAX }),
+        ephemeral: true,
+      });
+    }
+
     await this.finalizeRegistration(interaction, tournamentId, parsedSubs);
   }
 
-  private static async finalizeRegistration(interaction: any, tournamentId: string, subs: { name: string; fc: string }[]) {
+  private static async finalizeRegistration(
+    interaction: ButtonInteraction | ModalSubmitInteraction,
+    tournamentId: string,
+    subs: { name: string; fc: string }[],
+  ) {
     await interaction.deferReply({ ephemeral: true });
     try {
       const lang = await getGuildLanguage(interaction.guildId, tournamentId);
@@ -775,6 +838,12 @@ export class RegistrationService {
 
       if (!cachedData) {
         return interaction.editReply({ content: tBot(lang, 'registration.sessionExpired') });
+      }
+
+      if (cachedData.players.length + subs.length > TEAM_MEMBERS_MAX) {
+        return interaction.editReply({
+          content: tBot(lang, 'registration.rosterMaxExceeded', { max: TEAM_MEMBERS_MAX }),
+        });
       }
 
       // Clear cache immediately to prevent double-registration
@@ -805,7 +874,7 @@ export class RegistrationService {
       if (!team) throw new Error("Équipe non créée");
 
       // Batch insert team members (PERF-02)
-      const allPlayers = [...cachedData.players, ...subs].slice(0, TEAM_MEMBERS_MAX);
+      const allPlayers = [...cachedData.players, ...subs];
       const membersToInsert = allPlayers.map((p, index) => ({
         team_id: team.id,
         user_id: index === 0 ? interaction.user.id : null,
@@ -824,29 +893,34 @@ export class RegistrationService {
         insertErrors.push(batchErr.message);
       }
 
-      // Announce in registration channel (respects modules.announce_team_registered & templates.team_registered)
+      // Announce in registration channel (respects modules.announce_team_registered, templates.team_registered & SEC-01)
       const regChannelId = discordCfg.registration_channel_id;
-      if (discordCfg.modules.announce_team_registered && regChannelId) {
-        const annChannel = await interaction.client.channels.fetch(regChannelId).catch(() => null);
-        if (annChannel && annChannel.isTextBased()) {
-          const { count: teamCount } = await supabase
-            .from('teams')
-            .select('id', { count: 'exact', head: true })
-            .eq('tournament_id', tournamentId);
-          const rosterStr = cachedData.players.map((p) => `• ${p.name}`).join('\n');
-          const subsStr = subs.length > 0
-            ? `${tBot(lang, 'registration.subsHeader')}${subs.map((s) => `• ${s.name}`).join('\n')}`
-            : '';
+      if (discordCfg.modules.announce_team_registered && regChannelId && interaction.guildId) {
+        try {
+          const annChannel = await interaction.client.channels.fetch(regChannelId).catch(() => null);
+          if (annChannel && annChannel.isTextBased() && 'send' in annChannel) {
+            assertChannelInGuild(annChannel, interaction.guildId, regChannelId);
+            const { count: teamCount } = await supabase
+              .from('teams')
+              .select('id', { count: 'exact', head: true })
+              .eq('tournament_id', tournamentId);
+            const rosterStr = cachedData.players.map((p) => `• ${p.name}`).join('\n');
+            const subsStr = subs.length > 0
+              ? `${tBot(lang, 'registration.subsHeader')}${subs.map((s) => `• ${s.name}`).join('\n')}`
+              : '';
 
-          const embed = buildTeamRegisteredEmbed(
-            lang,
-            (tournament ?? {}) as RegistrationTournamentRow,
-            cachedData.teamName,
-            rosterStr,
-            subsStr,
-            teamCount ?? 1,
-          );
-          await annChannel.send({ embeds: [embed], allowedMentions: NO_DISCORD_MENTIONS });
+            const embed = buildTeamRegisteredEmbed(
+              lang,
+              (tournament ?? {}) as RegistrationTournamentRow,
+              cachedData.teamName,
+              rosterStr,
+              subsStr,
+              teamCount ?? 1,
+            );
+            await annChannel.send({ embeds: [embed], allowedMentions: NO_DISCORD_MENTIONS });
+          }
+        } catch (announceErr) {
+          logger.warn(`[RegistrationService] Échec ou refus d'annonce dans le salon ${regChannelId}:`, announceErr);
         }
       }
 

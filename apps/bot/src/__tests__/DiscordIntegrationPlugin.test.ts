@@ -533,6 +533,261 @@ describe("INT-04 (#102): handlers DiscordIntegrationPlugin", () => {
     expect(w4).toEqual([]);
     expect(annChannel.send).toHaveBeenCalledTimes(1);
   });
+
+  it("DISC-21 (AUD-ARC-01): résout correctement le podium Double Elim (y compris LB round 22 > GF round 21) et ne couronne jamais une demi-finale", async () => {
+    const TEAM_3 = "00000000-0000-0000-0000-0000000002a3";
+    const annChannel = makeTextChannel("ch-ann");
+    const client = {
+      channels: { fetch: vi.fn(async (id: string) => (id === "ch-ann" ? annChannel : null)) },
+      guilds: { cache: new Map(), fetch: vi.fn(async () => null) },
+    };
+
+    db.current!.tables.teams!.push({
+      id: TEAM_3,
+      tournament_id: T_ID,
+      name: "Charlie",
+      captain_discord_id: "345678901234567890",
+      is_checked_in: true,
+    });
+    db.current!.tables.phases = [
+      { id: PHASE_ID, tournament_id: T_ID, name: "Playoffs", format: "DOUBLE_ELIM", phase_order: 2, settings: {} },
+    ];
+    db.current!.tables.tournaments![0]!.discord_config = {
+      announcement_channel_id: "ch-ann",
+      templates: { tournament_end: "{winner} | {podium}" },
+    };
+
+    // 1. Grande Finale encore PENDING alors que la LB Finale (round 22) est terminée ➜ aucun faux vainqueur
+    db.current!.tables.matches = [
+      {
+        id: "m-gf",
+        phase_id: PHASE_ID,
+        round_number: 21,
+        match_number: 200,
+        team1_id: TEAM_1,
+        team2_id: TEAM_2,
+        team1_score: 0,
+        team2_score: 0,
+        status: "PENDING",
+        next_match_winner_id: null,
+        next_match_loser_id: null,
+      },
+      {
+        id: "m-lb-final",
+        phase_id: PHASE_ID,
+        round_number: 22,
+        match_number: 199,
+        team1_id: TEAM_2,
+        team2_id: TEAM_3,
+        team1_score: 3,
+        team2_score: 1,
+        status: "COMPLETED",
+        next_match_winner_id: "m-gf",
+        next_match_loser_id: null,
+      },
+    ];
+
+    const wPending = await IntegrationBus.emit("onTournamentCompleted", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+    expect(wPending).toEqual([]);
+    const pendingDesc = (annChannel.send.mock.calls[0]?.[0] as { embeds: { data?: { description?: string } }[] }).embeds[0]?.data?.description;
+    expect(pendingDesc).toBe(" | ");
+
+    // 2. Grande Finale terminée (Alpha bat Bravo 3-2) ➜ #1 Alpha, #2 Bravo, #3 Charlie (perdant LB Final round 22)
+    db.current!.tables.tournaments![0]!.discord_config = {
+      announcement_channel_id: "ch-ann",
+      templates: { tournament_end: "{winner} | {podium}" },
+    };
+    db.current!.tables.matches[0]!.team1_score = 3;
+    db.current!.tables.matches[0]!.team2_score = 2;
+    db.current!.tables.matches[0]!.status = "COMPLETED";
+
+    const wDone = await IntegrationBus.emit("onTournamentCompleted", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+    expect(wDone).toEqual([]);
+    const finalDesc = (annChannel.send.mock.calls[1]?.[0] as { embeds: { data?: { description?: string } }[] }).embeds[0]?.data?.description ?? "";
+    expect(finalDesc.startsWith("Alpha |")).toBe(true);
+    expect(finalDesc).toContain("#1** — Alpha");
+    expect(finalDesc).toContain("#2** — Bravo");
+    expect(finalDesc).toContain("#3** — Charlie");
+  });
+
+  it("DISC-21 (AUD-ARC-01): utilise computeStandings/compareStandingsExtended en SWISS et n'agrège pas un ROUND_ROBIN multi-poules", async () => {
+    const TEAM_3 = "00000000-0000-0000-0000-0000000002a3";
+    const annChannel = makeTextChannel("ch-ann");
+    const client = {
+      channels: { fetch: vi.fn(async (id: string) => (id === "ch-ann" ? annChannel : null)) },
+      guilds: { cache: new Map(), fetch: vi.fn(async () => null) },
+    };
+
+    db.current!.tables.teams!.push({
+      id: TEAM_3,
+      tournament_id: T_ID,
+      name: "Charlie",
+      captain_discord_id: "345678901234567890",
+      is_checked_in: true,
+    });
+
+    // SWISS : Alpha et Bravo à égalité de points (1V-1D), départagés par différentiel (+2 vs 0)
+    db.current!.tables.phases = [
+      { id: PHASE_ID, tournament_id: T_ID, name: "Swiss", format: "SWISS", phase_order: 1, settings: {} },
+    ];
+    db.current!.tables.phase_teams = [
+      { phase_id: PHASE_ID, team_id: TEAM_1, group_id: null, points: 3, wins: 1 },
+      { phase_id: PHASE_ID, team_id: TEAM_2, group_id: null, points: 3, wins: 1 },
+      { phase_id: PHASE_ID, team_id: TEAM_3, group_id: null, points: 0, wins: 0 },
+    ];
+    db.current!.tables.matches = [
+      { id: "s1", phase_id: PHASE_ID, team1_id: TEAM_1, team2_id: TEAM_3, team1_score: 3, team2_score: 0, status: "COMPLETED" },
+      { id: "s2", phase_id: PHASE_ID, team1_id: TEAM_2, team2_id: TEAM_3, team1_score: 2, team2_score: 1, status: "COMPLETED" },
+    ];
+    db.current!.tables.tournaments![0]!.discord_config = {
+      announcement_channel_id: "ch-ann",
+      templates: { tournament_end: "{winner} | {podium}" },
+    };
+
+    await IntegrationBus.emit("onTournamentCompleted", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+    const swissDesc = (annChannel.send.mock.calls[0]?.[0] as { embeds: { data?: { description?: string } }[] }).embeds[0]?.data?.description ?? "";
+    expect(swissDesc.startsWith("Alpha |")).toBe(true);
+    expect(swissDesc).toContain("#2** — Bravo");
+    expect(swissDesc).toContain("#3** — Charlie");
+
+    // ROUND_ROBIN multi-poules ➜ pas de podium global artificiel
+    db.current!.tables.phases = [
+      { id: PHASE_ID, tournament_id: T_ID, name: "Poules", format: "ROUND_ROBIN", phase_order: 1, settings: {} },
+    ];
+    db.current!.tables.phase_teams = [
+      { phase_id: PHASE_ID, team_id: TEAM_1, group_id: "grp-a", points: 6, wins: 2 },
+      { phase_id: PHASE_ID, team_id: TEAM_2, group_id: "grp-b", points: 6, wins: 2 },
+    ];
+    db.current!.tables.tournaments![0]!.discord_config = {
+      announcement_channel_id: "ch-ann",
+      templates: { tournament_end: "{winner} | {podium}" },
+    };
+
+    await IntegrationBus.emit("onTournamentCompleted", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+    const rrDesc = (annChannel.send.mock.calls[1]?.[0] as { embeds: { data?: { description?: string } }[] }).embeds[0]?.data?.description;
+    expect(rrDesc).toBe(" | ");
+  });
+
+  it("AUD-ARC-02: une panne sur announceTournamentCompleted n'empêche pas deleteDiscordCategory de supprimer la catégorie", async () => {
+    const childDelete = vi.fn(async () => undefined);
+    const categoryDelete = vi.fn(async () => undefined);
+    const category = {
+      type: 4, // ChannelType.GuildCategory
+      children: { cache: new Map([["child-1", { delete: childDelete }]]) },
+      delete: categoryDelete,
+    };
+    const guild = {
+      id: GUILD_ID,
+      channels: { fetch: vi.fn(async () => category) },
+    };
+    const client = {
+      channels: { fetch: vi.fn(async () => null) }, // salon d'annonce introuvable -> throw
+      guilds: { cache: new Map([[GUILD_ID, guild]]), fetch: vi.fn(async () => guild) },
+    };
+
+    db.current!.tables.tournaments![0]!.discord_config = {
+      announcement_channel_id: "ch-missing",
+      category_id: "cat-1",
+    };
+
+    const warnings = await IntegrationBus.emit("onTournamentCompleted", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+
+    expect(childDelete).toHaveBeenCalledTimes(1);
+    expect(categoryDelete).toHaveBeenCalledTimes(1);
+    expect(warnings).toEqual([{ provider: "DISCORD", code: "INTEGRATION_FAILED" }]);
+  });
+
+  it("AUD-SEC-01 / AUD-CLN-02: sendCheckinReminders ignore les capitaines synthétiques, bloque le cross-guild et découpe >100 mentions", async () => {
+    const checkinChannel = makeTextChannel("ch-checkin");
+    const foreignChannel = makeTextChannel("ch-foreign", OTHER_GUILD_ID);
+    const client = {
+      channels: {
+        fetch: vi.fn(async (id: string) => {
+          if (id === "ch-checkin") return checkinChannel;
+          if (id === "ch-foreign") return foreignChannel;
+          return null;
+        }),
+      },
+    };
+
+    // 1. Capitaines uniquement Web synthétiques ➜ aucun rappel vide envoyé
+    db.current!.tables.teams = [
+      { id: TEAM_1, tournament_id: T_ID, name: "WebTeam", captain_discord_id: "web_00000001", is_checked_in: false },
+    ];
+    await SchedulerService.sendCheckinReminders(T_ID, 10, client as never);
+    expect(checkinChannel.send).not.toHaveBeenCalled();
+
+    // 2. Salon appartenant à un autre serveur ➜ refusé par assertChannelInGuild
+    db.current!.tables.tournaments![0]!.discord_config = { checkin_channel_id: "ch-foreign" };
+    db.current!.tables.teams = [
+      { id: TEAM_1, tournament_id: T_ID, name: "Alpha", captain_discord_id: "123456789012345678", is_checked_in: false },
+    ];
+    await SchedulerService.sendCheckinReminders(T_ID, 10, client as never);
+    expect(foreignChannel.send).not.toHaveBeenCalled();
+
+    // 3. 120 capitaines Discord non check-in ➜ découpé en paquets <= 100 utilisateurs et <= 2000 caractères
+    db.current!.tables.tournaments![0]!.discord_config = { checkin_channel_id: "ch-checkin" };
+    db.current!.tables.teams = Array.from({ length: 120 }, (_, i) => ({
+      id: `team-${i}`,
+      tournament_id: T_ID,
+      name: `Team ${i}`,
+      captain_discord_id: String(100000000000000000n + BigInt(i)),
+      is_checked_in: false,
+    }));
+    await SchedulerService.sendCheckinReminders(T_ID, 10, client as never);
+    expect(checkinChannel.send.mock.calls.length).toBeGreaterThanOrEqual(2);
+    let totalMentioned = 0;
+    for (const call of checkinChannel.send.mock.calls) {
+      const payload = call[0] as { content: string; allowedMentions: { parse: string[]; users: string[] } };
+      expect(payload.content.length).toBeLessThanOrEqual(2000);
+      expect(payload.allowedMentions.parse).toEqual([]);
+      expect(payload.allowedMentions.users.length).toBeLessThanOrEqual(100);
+      totalMentioned += payload.allowedMentions.users.length;
+    }
+    expect(totalMentioned).toBe(120);
+  });
+
+  it("AUD-CLN-03: tronque les descriptions d'embed dépassant 4096 caractères après rendu du template", async () => {
+    const regChannel = makeTextChannel("ch-reg");
+    const client = {
+      channels: { fetch: vi.fn(async () => regChannel) },
+    };
+    db.current!.tables.tournaments![0]!.description = "A".repeat(4500);
+    db.current!.tables.tournaments![0]!.discord_config = {
+      registration_channel_id: "ch-reg",
+      templates: { registration_open: "Intro {tournamentName}\n{description}" },
+    };
+
+    const warnings = await IntegrationBus.emit("onRegistrationOpened", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+    expect(warnings).toEqual([]);
+    const sent = regChannel.send.mock.calls[0]?.[0] as { embeds: { description: string }[] };
+    expect(sent.embeds[0]?.description.length).toBeLessThanOrEqual(4096);
+  });
 });
+
 
 

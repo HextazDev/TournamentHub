@@ -115,8 +115,20 @@ export const discordIntegrationPlugin: IntegrationPlugin = {
   async onTournamentCompleted(ctx: IntegrationEventContext): Promise<void> {
     if (!ctx.tournamentId) return;
     const { client, guildId } = requireDiscord(ctx);
-    await LifecycleService.announceTournamentCompleted(ctx.tournamentId, guildId, client);
-    await LifecycleService.deleteDiscordCategory(ctx.tournamentId, guildId, client);
+    const results = await Promise.allSettled([
+      LifecycleService.announceTournamentCompleted(ctx.tournamentId, guildId, client),
+      LifecycleService.deleteDiscordCategory(ctx.tournamentId, guildId, client),
+    ]);
+    const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (failures.length === 1) {
+      throw failures[0]!.reason;
+    }
+    if (failures.length > 1) {
+      const details = failures
+        .map((f) => (f.reason instanceof Error ? f.reason.message : String(f.reason)))
+        .join(" ; ");
+      throw new Error(`Clôture Discord partiellement échouée : ${details}`, { cause: failures[0]!.reason });
+    }
   },
 
   /** Case « Supprimer la catégorie et les salons du tournoi en cours » à la désactivation (RFC, décision 2). */

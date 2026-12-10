@@ -223,7 +223,33 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
       }),
     });
 
+    const mockGuildOrgTables = (table: string, orgId: string, guildId: string, enabled = true) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: orgId, external_id: guildId, enabled, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { id: orgId, slug: orgId, name: "Org", language: "fr" },
+            error: null,
+          }),
+        };
+      }
+      return null;
+    };
+
     (supabase.from as any).mockImplementation((table: string) => {
+      const orgMock = mockGuildOrgTables(table, "org-1", "guild-1");
+      if (orgMock) return orgMock;
       if (table === "tournaments") {
         return {
           select: vi.fn().mockReturnThis(),
@@ -324,6 +350,26 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     };
 
     (supabase.from as any).mockImplementation((table: string) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: "org-fr", external_id: "guild-fr", enabled: true, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { id: "org-fr", slug: "org-fr", name: "Org FR", language: "fr" },
+            error: null,
+          }),
+        };
+      }
       if (table === "tournaments") {
         return {
           select: vi.fn().mockReturnThis(),
@@ -358,6 +404,26 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     const mockReply = vi.fn().mockResolvedValue(undefined);
 
     (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: "org-1", external_id: "guild-1", enabled: true, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { id: "org-1", slug: "org-1", name: "Org 1", language: "fr" },
+            error: null,
+          }),
+        };
+      }
       if (table === "tournaments") {
         return {
           select: vi.fn().mockReturnThis(),
@@ -436,6 +502,26 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     const mockTeamMembersInsert = vi.fn().mockResolvedValue({ error: null });
 
     (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: "org-1", external_id: "guild-1", enabled: true, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { id: "org-1", slug: "org-1", name: "Org 1", language: "fr" },
+            error: null,
+          }),
+        };
+      }
       if (table === "tournaments") {
         return {
           select: vi.fn().mockReturnThis(),
@@ -520,4 +606,152 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     expect(embedFields?.[0]?.value).toBe("Désactivé");
     expect(embedFields?.[1]?.value).toBe("Désactivé");
   });
+
+  it("AUD-SEC-01: refuse btn_register et modal_register_main provenant d'un autre serveur et bloque l'annonce cross-guild", async () => {
+    const mockReply = vi.fn().mockResolvedValue(undefined);
+    const mockShowModal = vi.fn().mockResolvedValue(undefined);
+
+    mockRegistrationTables({
+      tournament: {
+        id: "tourney-victim",
+        organization_id: "org-victim",
+        name: "Victim Cup",
+        description: "",
+      },
+      guildOrg: { guildId: "guild-attacker", orgId: "org-attacker", enabled: true },
+    });
+
+    await RegistrationService.handleInteraction({
+      isButton: () => true,
+      isModalSubmit: () => false,
+      customId: "btn_register_tourney-victim",
+      guildId: "guild-attacker",
+      reply: mockReply,
+      showModal: mockShowModal,
+    } as never);
+    expect(mockShowModal).not.toHaveBeenCalled();
+    expect(mockReply).toHaveBeenCalledWith({
+      content: "❌ Tournoi introuvable ou accès non autorisé.",
+      ephemeral: true,
+    });
+
+    mockReply.mockClear();
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: "modal_register_main_tourney-victim",
+      guildId: "guild-attacker",
+      user: { id: "u-attacker" },
+      reply: mockReply,
+      fields: { getTextInputValue: () => "Team" },
+    } as never);
+    expect(mockReply).toHaveBeenCalledWith({
+      content: "❌ Tournoi introuvable ou accès non autorisé.",
+      ephemeral: true,
+    });
+  });
+
+  it("AUD-CLN-01: rejette explicitement l'ajout de remplaçants qui dépasserait TEAM_MEMBERS_MAX sans troncature silencieuse", async () => {
+    const tournamentId = "tourney-max-subs";
+    const mockReply = vi.fn().mockResolvedValue(undefined);
+    const mockDeferReply = vi.fn().mockResolvedValue(undefined);
+    const mockTeamsInsert = vi.fn();
+
+    (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: "org-1", external_id: "guild-1", enabled: true, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { id: "org-1", slug: "org-1", name: "Org 1", language: "fr" },
+            error: null,
+          }),
+        };
+      }
+      if (table === "tournaments") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: {
+              id: tournamentId,
+              organization_id: "org-1",
+              status: "REGISTRATION",
+              language: "fr",
+              participation_mode: "TEAM",
+              team_size: 5,
+              player_id_type: "NONE",
+              player_id_required: false,
+              discord_config: { registration_modal_mode: "MULTILINE_ROSTER" },
+            },
+            error: null,
+          }),
+        };
+      }
+      if (table === "teams") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockResolvedValue({ count: 0, error: null }),
+            }),
+          }),
+          insert: mockTeamsInsert,
+        };
+      }
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        single: vi.fn().mockResolvedValue({ data: null, error: null }),
+      };
+    });
+
+    // 1. Soumettre 9 titulaires valides en multiligne (9 < TEAM_MEMBERS_MAX = 10)
+    const ninePlayers = Array.from({ length: 9 }, (_, i) => `Player${i + 1}`).join("\n");
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: `modal_register_main_${tournamentId}`,
+      guildId: "guild-1",
+      user: { id: "cap-overflow" },
+      fields: {
+        getTextInputValue: (id: string) => (id === "team_name" ? "Big Squad" : ninePlayers),
+      },
+      reply: mockReply,
+    } as never);
+    expect(mockReply).toHaveBeenCalledTimes(1);
+    expect(mockReply.mock.calls[0]?.[0]?.content).toContain("Big Squad");
+
+    // 2. Tenter d'ajouter 2 remplaçants (9 + 2 = 11 > 10) ➜ refus explicite, zéro insertion
+    mockReply.mockClear();
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: `modal_register_subs_${tournamentId}`,
+      guildId: "guild-1",
+      user: { id: "cap-overflow" },
+      fields: {
+        getTextInputValue: (id: string) => (id === "sub1" ? "SubOne" : "SubTwo"),
+      },
+      reply: mockReply,
+      deferReply: mockDeferReply,
+    } as never);
+
+    expect(mockTeamsInsert).not.toHaveBeenCalled();
+    expect(mockDeferReply).not.toHaveBeenCalled();
+    expect(mockReply).toHaveBeenCalledWith({
+      content: "❌ Le nombre maximal de joueurs par équipe (10) est dépassé.",
+      ephemeral: true,
+    });
+  });
 });
+

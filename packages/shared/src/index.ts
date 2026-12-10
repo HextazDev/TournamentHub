@@ -385,13 +385,13 @@ export function renderAnnouncementTemplate(
   template: string,
   vars: Readonly<Record<string, string | number | null | undefined>>,
 ): string {
-  const safeTemplate = sanitizeDiscordMentions(template);
-  return safeTemplate.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
+  const rendered = template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
     if (!Object.prototype.hasOwnProperty.call(vars, key)) return match;
     const raw = vars[key];
     if (raw === null || raw === undefined) return "";
     return sanitizeDiscordMentions(String(raw));
   });
+  return sanitizeDiscordMentions(rendered);
 }
 
 /** Lecture défensive des 8 modules Discord : tout champ absent ou non booléen retombe sur `true` (DISC-20). */
@@ -506,12 +506,13 @@ export function mergeTournamentDiscordConfig(
   }
   if (Object.prototype.hasOwnProperty.call(patch, "modules")) {
     if (patch.modules && isPlainObject(patch.modules)) {
-      const mergedModules: Record<string, boolean> = isPlainObject(next.modules)
-        ? { ...(next.modules as Record<string, boolean>) }
-        : {};
+      const existingModules = isPlainObject(next.modules) ? next.modules : {};
+      const mergedModules: Record<string, boolean> = {};
       for (const key of DISCORD_MODULE_KEYS) {
         if (typeof patch.modules[key] === "boolean") {
           mergedModules[key] = patch.modules[key];
+        } else if (typeof existingModules[key] === "boolean") {
+          mergedModules[key] = existingModules[key];
         }
       }
       if (Object.keys(mergedModules).length > 0) {
@@ -525,16 +526,19 @@ export function mergeTournamentDiscordConfig(
   }
   if (Object.prototype.hasOwnProperty.call(patch, "templates")) {
     if (patch.templates && isPlainObject(patch.templates)) {
-      const mergedTemplates: Record<string, string> = isPlainObject(next.templates)
-        ? { ...(next.templates as Record<string, string>) }
-        : {};
+      const existingTemplates = isPlainObject(next.templates) ? next.templates : {};
+      const mergedTemplates: Record<string, string> = {};
       for (const key of DISCORD_TEMPLATE_KEYS) {
-        if (!Object.prototype.hasOwnProperty.call(patch.templates, key)) continue;
-        const raw = patch.templates[key];
-        if (typeof raw === "string" && raw.trim().length > 0) {
-          mergedTemplates[key] = raw.trim();
+        if (Object.prototype.hasOwnProperty.call(patch.templates, key)) {
+          const raw = patch.templates[key];
+          if (typeof raw === "string" && raw.trim().length > 0) {
+            mergedTemplates[key] = raw.trim();
+          }
         } else {
-          delete mergedTemplates[key];
+          const existing = existingTemplates[key];
+          if (typeof existing === "string" && existing.trim().length > 0) {
+            mergedTemplates[key] = existing.trim();
+          }
         }
       }
       if (Object.keys(mergedTemplates).length > 0) {

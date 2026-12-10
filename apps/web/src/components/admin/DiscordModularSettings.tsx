@@ -7,7 +7,6 @@ import {
   DISCORD_MODULE_KEYS,
   DISCORD_TEMPLATE_MAX_LENGTH,
   isDiscordModalModeLocked,
-  renderAnnouncementTemplate,
   resolveEffectiveDiscordModalMode,
   type DiscordModuleKey,
   type DiscordModulesConfig,
@@ -15,6 +14,16 @@ import {
   type DiscordTemplateKey,
   type ParticipationMode,
 } from "@hub/shared";
+import {
+  DISCORD_TEMPLATE_SPECS,
+  appendTemplateVariable,
+  buildTemplatePreview,
+  canAppendTemplateVariable,
+  parseDiscordModalModeValue,
+  type DiscordTemplatesFormState,
+} from "@/lib/discordModularForm";
+
+export type { DiscordTemplatesFormState };
 
 const MODULE_LABELS: Readonly<Record<DiscordModuleKey, { label: TranslationKey; desc: TranslationKey }>> = {
   announce_registration_open: {
@@ -50,48 +59,6 @@ const MODULE_LABELS: Readonly<Record<DiscordModuleKey, { label: TranslationKey; 
     desc: "adminSettingsPage.module_rename_captain_nickname_desc",
   },
 };
-
-interface TemplateSpec {
-  key: DiscordTemplateKey;
-  moduleKey: DiscordModuleKey;
-  labelKey: TranslationKey;
-  variables: readonly string[];
-}
-
-const TEMPLATE_SPECS: readonly TemplateSpec[] = [
-  {
-    key: "registration_open",
-    moduleKey: "announce_registration_open",
-    labelKey: "adminSettingsPage.template_registration_open",
-    variables: ["{tournamentName}", "{description}", "{url}"],
-  },
-  {
-    key: "team_registered",
-    moduleKey: "announce_team_registered",
-    labelKey: "adminSettingsPage.template_team_registered",
-    variables: ["{tournamentName}", "{teamName}", "{roster}", "{teamCount}"],
-  },
-  {
-    key: "checkin",
-    moduleKey: "announce_checkin",
-    labelKey: "adminSettingsPage.template_checkin",
-    variables: ["{tournamentName}", "{checkinEnd}", "{url}"],
-  },
-  {
-    key: "match_result",
-    moduleKey: "announce_match_results",
-    labelKey: "adminSettingsPage.template_match_result",
-    variables: ["{tournamentName}", "{phaseName}", "{team1}", "{team2}", "{score1}", "{score2}", "{winner}"],
-  },
-  {
-    key: "tournament_end",
-    moduleKey: "announce_tournament_end",
-    labelKey: "adminSettingsPage.template_tournament_end",
-    variables: ["{tournamentName}", "{winner}", "{podium}", "{url}"],
-  },
-];
-
-export type DiscordTemplatesFormState = Record<DiscordTemplateKey, string>;
 
 export function DiscordModuleCheckboxes({
   idPrefix,
@@ -165,7 +132,7 @@ export function DiscordModularSettings({
     team_size: teamSize,
   });
 
-  const activeTemplates = TEMPLATE_SPECS.filter((spec) => modules[spec.moduleKey]);
+  const activeTemplates = DISCORD_TEMPLATE_SPECS.filter((spec) => modules[spec.moduleKey]);
 
   const sampleVars: Record<string, string | number> = {
     tournamentName: tournamentName || "TournamentHub Cup",
@@ -204,7 +171,10 @@ export function DiscordModularSettings({
           id="discord_registration_modal_mode"
           value={effectiveModalMode}
           disabled={modalLocked || isFfa}
-          onChange={(e) => onModalModeChange(e.target.value as DiscordRegistrationModalMode)}
+          onChange={(e) => {
+            const parsed = parseDiscordModalModeValue(e.target.value);
+            if (parsed) onModalModeChange(parsed);
+          }}
           className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all outline-none disabled:opacity-60 disabled:cursor-not-allowed"
         >
           <option value="INDIVIDUAL_FIELDS">{t("adminSettingsPage.discordModalModeIndividual")}</option>
@@ -240,9 +210,7 @@ export function DiscordModularSettings({
               const value = templates[spec.key];
               const textareaId = `discord_template_${spec.key}`;
               const isOverLimit = value.length > DISCORD_TEMPLATE_MAX_LENGTH;
-              const previewText = value.trim()
-                ? renderAnnouncementTemplate(value, sampleVars)
-                : "";
+              const previewText = buildTemplatePreview(value, sampleVars);
 
               return (
                 <div
@@ -275,16 +243,20 @@ export function DiscordModularSettings({
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs text-slate-400 mr-1">{t("adminSettingsPage.templateVariablesLabel")}</span>
-                    {spec.variables.map((variable) => (
-                      <button
-                        key={variable}
-                        type="button"
-                        onClick={() => onTemplateChange(spec.key, `${value}${value && !value.endsWith(" ") && !value.endsWith("\n") ? " " : ""}${variable}`)}
-                        className="text-xs font-mono bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 rounded px-2 py-0.5 transition-colors"
-                      >
-                        {variable}
-                      </button>
-                    ))}
+                    {spec.variables.map((variable) => {
+                      const canInsert = canAppendTemplateVariable(value, variable);
+                      return (
+                        <button
+                          key={variable}
+                          type="button"
+                          disabled={!canInsert}
+                          onClick={() => onTemplateChange(spec.key, appendTemplateVariable(value, variable))}
+                          className="text-xs font-mono bg-indigo-500/15 hover:bg-indigo-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-indigo-300 border border-indigo-500/30 rounded px-2 py-0.5 transition-colors"
+                        >
+                          {variable}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <textarea

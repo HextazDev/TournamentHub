@@ -54,18 +54,27 @@ describe("Discord templates, anti-mention & modular config (#142)", () => {
     expect(rendered).not.toContain("<@123456789012345678>");
   });
 
-  it("DISC-19: neutralise aussi les mentions brutes placées dans le template lui-même et gère les variables nulles", () => {
-    const rendered = renderAnnouncementTemplate("Clôture @everyone : {tournamentName} — {winner} ({url})", {
-      tournamentName: "Cup",
-      winner: null,
-      url: undefined,
-    });
+  it("DISC-19: neutralise aussi les mentions brutes placées dans le template lui-même, les mentions recomposées inter-frontières et gère les variables nulles", () => {
+    const rendered = renderAnnouncementTemplate(
+      "Clôture @everyone : @{teamName} <@&{roleId}> <@{userId}> {tournamentName} — {winner} ({url}) <t:1700000000:R>",
+      {
+        teamName: "everyone",
+        roleId: "123456789012345678",
+        userId: "987654321098765432",
+        tournamentName: "Cup",
+        winner: null,
+        url: undefined,
+      },
+    );
     expect(rendered).not.toMatch(/@everyone/i);
+    expect(rendered).not.toContain("<@&123456789012345678>");
+    expect(rendered).not.toContain("<@987654321098765432>");
+    expect(rendered).toContain("<t:1700000000:R>");
     expect(rendered).toContain("Cup");
     expect(rendered).toContain("()");
   });
 
-  it("DISC-20: assure la rétrocompatibilité totale de readTournamentDiscordConfig et mergeTournamentDiscordConfig", () => {
+  it("DISC-20: assure la rétrocompatibilité totale de readTournamentDiscordConfig et purge les clés sales dans mergeTournamentDiscordConfig", () => {
     const legacy = readTournamentDiscordConfig({});
     expect(legacy.modules).toEqual(DEFAULT_DISCORD_MODULES);
     expect(Object.values(legacy.modules).every((v) => v === true)).toBe(true);
@@ -82,8 +91,8 @@ describe("Discord templates, anti-mention & modular config (#142)", () => {
     const merged = mergeTournamentDiscordConfig(
       {
         registration_channel_id: "111111111111111111",
-        modules: { announce_checkin: false },
-        templates: { match_result: "Match: {team1} vs {team2}" },
+        modules: { announce_checkin: false, polluted_key: "bad" },
+        templates: { match_result: "Match: {team1} vs {team2}", unknown_tpl: "stale" },
       },
       {
         modules: { rename_captain_nickname: false },
@@ -92,6 +101,9 @@ describe("Discord templates, anti-mention & modular config (#142)", () => {
         end_announcement_message_id: "222222222222222222",
       },
     );
+
+    expect(merged.modules).toEqual({ announce_checkin: false, rename_captain_nickname: false });
+    expect(merged.templates).toEqual({ tournament_end: "GG {winner} !" });
 
     const readBack = readTournamentDiscordConfig(merged);
     expect(readBack.registration_channel_id).toBe("111111111111111111");

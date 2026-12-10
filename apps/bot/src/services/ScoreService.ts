@@ -10,7 +10,7 @@ import { isFinishedMatchStatus, isSyntheticDiscordId, readTournamentDiscordConfi
 import { resolveActiveDiscordGuild, resolveOrganization, unwrapSingle, type ResolvedOrganization } from "../utils/tenant";
 import { assertChannelInGuild, isChannelInGuild } from "../utils/discordChannel";
 import { truncateDiscordText } from "../utils/discordText";
-import { NO_DISCORD_MENTIONS } from "../utils/discordAnnouncement";
+import { DISCORD_EMBED_DESCRIPTION_MAX_LENGTH, NO_DISCORD_MENTIONS } from "../utils/discordAnnouncement";
 
 type MatchValidationUpdate = { status: "COMPLETED" } | { status: "CONTESTED" };
 
@@ -595,12 +595,21 @@ export class ScoreService {
         updatedEmbed = EmbedBuilder.from(embedBase)
           .setTitle(tBot(lang, "score.scoreValidatedTitle"))
           .setColor(0x00ff00)
-          .setDescription(validatedDescription)
+          .setDescription(truncateDiscordText(validatedDescription, DISCORD_EMBED_DESCRIPTION_MAX_LENGTH))
           .setFooter({ text: tBot(lang, "score.scoreValidatedFooter") });
 
-        await interaction.editReply({ content: tBot(lang, "score.matchFinished"), embeds: [updatedEmbed], components: [] });
+        await interaction.editReply({
+          content: tBot(lang, "score.matchFinished"),
+          embeds: [updatedEmbed],
+          components: [],
+          allowedMentions: NO_DISCORD_MENTIONS,
+        });
       } else {
-        await interaction.editReply({ content: tBot(lang, "score.scoreValidatedShort"), components: [] });
+        await interaction.editReply({
+          content: tBot(lang, "score.scoreValidatedShort"),
+          components: [],
+          allowedMentions: NO_DISCORD_MENTIONS,
+        });
       }
 
       // Si la validation provient du message éphémère de /score, publier la confirmation dans le salon du match (AUD-ARC-01 / DISC-20).
@@ -757,25 +766,45 @@ export class ScoreService {
     if (!match) return;
 
     let phaseName = "";
+    let phaseChannelId: string | null = null;
     let tournamentName = "";
+    let tournamentLanguage: BotLocale | null = null;
     let discordConfig: unknown = null;
     if (typeof match.phase_id === "string" && match.phase_id) {
-      const { data: phaseRow } = await supabase
+      // AUD-PRF-01 : jointure phases + tournaments en 1 requête (repli si mock plat).
+      const { data: phaseData } = await supabase
         .from("phases")
-        .select("id, name, tournament_id")
+        .select("id, name, discord_channel_id, tournament_id, tournaments(id, name, language, discord_config)")
         .eq("id", match.phase_id)
         .maybeSingle();
+      const phaseRow = phaseData as
+        | {
+            id?: string;
+            name?: string | null;
+            discord_channel_id?: string | null;
+            tournament_id?: string | null;
+            tournaments?: ScopedTournamentRow | ScopedTournamentRow[] | null;
+          }
+        | null;
       if (phaseRow) {
         phaseName = typeof phaseRow.name === "string" ? phaseRow.name : "";
-        if (typeof phaseRow.tournament_id === "string" && phaseRow.tournament_id) {
-          const { data: tourneyRow } = await supabase
+        phaseChannelId = typeof phaseRow.discord_channel_id === "string" ? phaseRow.discord_channel_id : null;
+        let tourneyRow = Array.isArray(phaseRow.tournaments)
+          ? phaseRow.tournaments[0]
+          : (phaseRow.tournaments ?? undefined);
+        if (!tourneyRow && typeof phaseRow.tournament_id === "string" && phaseRow.tournament_id) {
+          const { data: fallbackTourney } = await supabase
             .from("tournaments")
-            .select("id, name, discord_config")
+            .select("id, name, language, discord_config")
             .eq("id", phaseRow.tournament_id)
             .maybeSingle();
-          if (tourneyRow) {
-            tournamentName = typeof tourneyRow.name === "string" ? tourneyRow.name : "";
-            discordConfig = tourneyRow.discord_config;
+          tourneyRow = (fallbackTourney as ScopedTournamentRow | null) ?? undefined;
+        }
+        if (tourneyRow) {
+          tournamentName = typeof tourneyRow.name === "string" ? tourneyRow.name : "";
+          discordConfig = tourneyRow.discord_config;
+          if (isBotLocale(tourneyRow.language)) {
+            tournamentLanguage = tourneyRow.language;
           }
         }
       }
@@ -784,18 +813,25 @@ export class ScoreService {
     const discordCfg = readTournamentDiscordConfig(discordConfig);
     if (!discordCfg.modules.announce_match_results) return;
 
-    const channel = await this.resolveMatchChannel(match, discordClient, {
+    const channelLookupRef: MatchAnnounceRef =
+      !match.discord_channel_id && !match.group_id && phaseChannelId
+        ? { ...match, discord_channel_id: phaseChannelId }
+        : match;
+    const channel = await this.resolveMatchChannel(channelLookupRef, discordClient, {
       expectedGuildId: guildId,
       throwOnCrossGuild: true,
     });
     if (!channel) return;
 
     const teamIds = [match.team1_id, match.team2_id].filter((id): id is string => typeof id === "string");
-    const { data: teams } = teamIds.length > 0
-      ? await supabase.from("teams").select("id, name").in("id", teamIds)
-      : { data: [] };
-
-    const lang = await getPhaseLanguage(guildId, match.phase_id ?? undefined);
+    const [{ data: teams }, lang] = await Promise.all([
+      teamIds.length > 0
+        ? supabase.from("teams").select("id, name").in("id", teamIds)
+        : Promise.resolve({ data: [] }),
+      tournamentLanguage
+        ? Promise.resolve(tournamentLanguage)
+        : getPhaseLanguage(guildId, match.phase_id ?? undefined),
+    ]);
     const unknownTeam = tBot(lang, "score.unknownTeam");
     const nameById = new Map(((teams ?? []) as { id: string; name?: string | null }[]).map((t) => [t.id, t.name || unknownTeam]));
     const team1Name = (typeof match.team1_id === "string" ? nameById.get(match.team1_id) : undefined) ?? unknownTeam;
@@ -839,7 +875,10 @@ export class ScoreService {
             score2,
           });
 
-    const embed = new EmbedBuilder().setTitle(title).setDescription(description).setColor(color);
+    const embed = new EmbedBuilder()
+      .setTitle(title)
+      .setDescription(truncateDiscordText(description, DISCORD_EMBED_DESCRIPTION_MAX_LENGTH))
+      .setColor(color);
     await channel.send({ embeds: [embed], allowedMentions: NO_DISCORD_MENTIONS });
   }
 
