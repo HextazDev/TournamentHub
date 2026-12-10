@@ -5,8 +5,16 @@ import { botApiFetch } from '@/utils/api';
 import { Save, Loader2, RefreshCw, AlertTriangle } from "lucide-react";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
-import { PublicContactUrlSchema, isDiscordSnowflake } from "@hub/shared";
+import {
+  DEFAULT_DISCORD_MODULES,
+  PublicContactUrlSchema,
+  isDiscordSnowflake,
+  readDiscordModulesConfig,
+  type DiscordModuleKey,
+  type DiscordModulesConfig,
+} from "@hub/shared";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { DiscordModuleCheckboxes } from "@/components/admin/DiscordModularSettings";
 
 /** Formulaire des paramètres du serveur : rendu uniquement si canPerform(..., "MANAGE_SERVER_SETTINGS") (SEC-16). */
 export function ServerSettingsClient({
@@ -31,6 +39,7 @@ export function ServerSettingsClient({
     language: "fr",
     invite_url: "",
   });
+  const [defaultModules, setDefaultModules] = useState<DiscordModulesConfig>({ ...DEFAULT_DISCORD_MODULES });
 
   const [discordRoles, setDiscordRoles] = useState<{ id: string; name: string }[]>([]);
   const [discordChannels, setDiscordChannels] = useState<{ id: string; name: string }[]>([]);
@@ -66,22 +75,24 @@ export function ServerSettingsClient({
             public_contact_url?: string;
             discordEnabled?: boolean;
             discordGuildId?: string | null;
-            discordConfig?: Record<string, string | null>;
+            discordConfig?: Record<string, unknown>;
           };
           activeDiscord = Boolean(orgData.discordEnabled);
           setDiscordEnabled(activeDiscord);
           targetDiscordGuildId = orgData.discordGuildId || (isDiscordSnowflake(guildId) ? guildId : null);
           setLinkedGuildId(orgData.discordGuildId ?? "");
           const cfg = orgData.discordConfig ?? {};
+          const readStr = (val: unknown) => (typeof val === "string" ? val : "");
           setSettings({
-            captain_role_id: cfg.captain_role_id || "",
-            to_role_id: cfg.to_role_id || "",
-            checkin_channel_id: cfg.checkin_channel_id || "",
-            announcement_channel_id: cfg.announcement_channel_id || "",
-            registration_channel_id: cfg.registration_channel_id || "",
+            captain_role_id: readStr(cfg.captain_role_id),
+            to_role_id: readStr(cfg.to_role_id),
+            checkin_channel_id: readStr(cfg.checkin_channel_id),
+            announcement_channel_id: readStr(cfg.announcement_channel_id),
+            registration_channel_id: readStr(cfg.registration_channel_id),
             language: orgData.language || "fr",
             invite_url: orgData.invite_url || orgData.public_contact_url || "",
           });
+          setDefaultModules(readDiscordModulesConfig(cfg.modules));
         } catch (orgErr) {
           console.error(orgErr);
           setApiError(t("adminSettings.botError"));
@@ -160,6 +171,10 @@ export function ServerSettingsClient({
     }));
   };
 
+  const handleDefaultModuleChange = (key: DiscordModuleKey, checked: boolean) => {
+    setDefaultModules((prev) => ({ ...prev, [key]: checked }));
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loadFailed) return;
@@ -192,6 +207,7 @@ export function ServerSettingsClient({
                   checkin_channel_id: settings.checkin_channel_id || null,
                   announcement_channel_id: settings.announcement_channel_id || null,
                   registration_channel_id: settings.registration_channel_id || null,
+                  modules: defaultModules,
                 },
               }),
             })
@@ -487,6 +503,18 @@ export function ServerSettingsClient({
                   )}
                 </div>
               </div>
+            </div>
+
+            <div className="space-y-4 pt-4">
+              <div className="border-b border-slate-700 pb-2">
+                <h2 className="text-xl font-semibold text-slate-200">{t("adminSettingsPage.orgDiscordModulesTitle")}</h2>
+                <p className="text-xs text-slate-400 mt-1">{t("adminSettingsPage.orgDiscordModulesDesc")}</p>
+              </div>
+              <DiscordModuleCheckboxes
+                idPrefix="org_default"
+                modules={defaultModules}
+                onChange={handleDefaultModuleChange}
+              />
             </div>
           </>
         ) : (

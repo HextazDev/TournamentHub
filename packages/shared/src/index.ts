@@ -260,6 +260,164 @@ export interface OrganizationInvite {
   created_at: string;
 }
 
+export const DISCORD_MODULE_KEYS = [
+  "announce_registration_open",
+  "announce_team_registered",
+  "announce_checkin",
+  "announce_match_results",
+  "announce_tournament_end",
+  "auto_create_channels",
+  "assign_captain_role",
+  "rename_captain_nickname",
+] as const;
+export type DiscordModuleKey = (typeof DISCORD_MODULE_KEYS)[number];
+export type DiscordModulesConfig = Record<DiscordModuleKey, boolean>;
+
+export const DEFAULT_DISCORD_MODULES: Readonly<DiscordModulesConfig> = Object.freeze({
+  announce_registration_open: true,
+  announce_team_registered: true,
+  announce_checkin: true,
+  announce_match_results: true,
+  announce_tournament_end: true,
+  auto_create_channels: true,
+  assign_captain_role: true,
+  rename_captain_nickname: true,
+});
+
+export const DiscordModulesConfigSchema = z
+  .object({
+    announce_registration_open: z.boolean(),
+    announce_team_registered: z.boolean(),
+    announce_checkin: z.boolean(),
+    announce_match_results: z.boolean(),
+    announce_tournament_end: z.boolean(),
+    auto_create_channels: z.boolean(),
+    assign_captain_role: z.boolean(),
+    rename_captain_nickname: z.boolean(),
+  })
+  .partial()
+  .strict();
+export type DiscordModulesPatch = z.infer<typeof DiscordModulesConfigSchema>;
+
+export const DISCORD_TEMPLATE_KEYS = [
+  "registration_open",
+  "team_registered",
+  "checkin",
+  "match_result",
+  "tournament_end",
+] as const;
+export type DiscordTemplateKey = (typeof DISCORD_TEMPLATE_KEYS)[number];
+export const DISCORD_TEMPLATE_MAX_LENGTH = 1500;
+export type NormalizedDiscordTemplatesConfig = Record<DiscordTemplateKey, string | null>;
+
+// Autorise \n et \t dans les templates multilignes, refuse les autres caractères de contrôle (NUL, ESC, etc.).
+const MULTILINE_CONTROL_CHAR_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+
+const NullableDiscordTemplateInput = z
+  .union([
+    z
+      .string()
+      .max(
+        DISCORD_TEMPLATE_MAX_LENGTH,
+        `Le template d'annonce ne peut pas dépasser ${DISCORD_TEMPLATE_MAX_LENGTH} caractères`,
+      )
+      .refine((value) => !MULTILINE_CONTROL_CHAR_REGEX.test(value), "Le template contient des caractères de contrôle invalides"),
+    z.null(),
+  ])
+  .transform((value) => (typeof value === "string" && value.trim().length > 0 ? value.trim() : null));
+
+export const DiscordTemplatesConfigSchema = z
+  .object({
+    registration_open: NullableDiscordTemplateInput,
+    team_registered: NullableDiscordTemplateInput,
+    checkin: NullableDiscordTemplateInput,
+    match_result: NullableDiscordTemplateInput,
+    tournament_end: NullableDiscordTemplateInput,
+  })
+  .partial()
+  .strict();
+export type DiscordTemplatesPatch = z.infer<typeof DiscordTemplatesConfigSchema>;
+
+export const DISCORD_REGISTRATION_MODAL_MODES = ["INDIVIDUAL_FIELDS", "MULTILINE_ROSTER"] as const;
+export type DiscordRegistrationModalMode = (typeof DISCORD_REGISTRATION_MODAL_MODES)[number];
+export const DiscordRegistrationModalModeSchema = z.enum(DISCORD_REGISTRATION_MODAL_MODES);
+
+/** Limite Discord : 5 champs max par modale (1 nom d'équipe + 4 titulaires). Au-delà, le mode multiligne est forcé. */
+export const DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS = 4;
+
+/** REG-13 (#142) : Indique si le mode de modale Discord est verrouillé sur `MULTILINE_ROSTER` (équipe > 4 titulaires). */
+export function isDiscordModalModeLocked(tournament: {
+  participation_mode?: ParticipationMode | null;
+  team_size?: number | null;
+}): boolean {
+  return (
+    tournament.participation_mode !== "FFA" &&
+    typeof tournament.team_size === "number" &&
+    tournament.team_size > DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS
+  );
+}
+
+/** REG-13 (#142) : Résout le mode de modale Discord effectif en appliquant le verrouillage automatique > 4 joueurs et le mode FFA. */
+export function resolveEffectiveDiscordModalMode(
+  configuredMode: DiscordRegistrationModalMode | null | undefined,
+  tournament: { participation_mode?: ParticipationMode | null; team_size?: number | null },
+): DiscordRegistrationModalMode {
+  if (tournament.participation_mode === "FFA") return "INDIVIDUAL_FIELDS";
+  if (isDiscordModalModeLocked(tournament)) return "MULTILINE_ROSTER";
+  return configuredMode === "MULTILINE_ROSTER" ? "MULTILINE_ROSTER" : "INDIVIDUAL_FIELDS";
+}
+
+/**
+ * DISC-19 (#142) : Neutralise `@everyone`, `@here` et les mentions Discord `<@...>`, `<@!...>`, `<@&...>`
+ * tout en préservant les timestamps Discord (`<t:...:R>`).
+ */
+export function sanitizeDiscordMentions(text: string): string {
+  return text
+    .replace(/@(everyone|here)/gi, "@\u200B$1")
+    .replace(/<@([!&]?\d+)>/g, "<@\u200B$1>");
+}
+
+/**
+ * DISC-19 (#142) : Rendu d'un template d'annonce Discord en un seul passage (pas de ré-expansion de `{var}`)
+ * avec neutralisation anti-mentions sur le template comme sur chaque variable substituée.
+ */
+export function renderAnnouncementTemplate(
+  template: string,
+  vars: Readonly<Record<string, string | number | null | undefined>>,
+): string {
+  const safeTemplate = sanitizeDiscordMentions(template);
+  return safeTemplate.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
+    if (!Object.prototype.hasOwnProperty.call(vars, key)) return match;
+    const raw = vars[key];
+    if (raw === null || raw === undefined) return "";
+    return sanitizeDiscordMentions(String(raw));
+  });
+}
+
+/** Lecture défensive des 8 modules Discord : tout champ absent ou non booléen retombe sur `true` (DISC-20). */
+export function readDiscordModulesConfig(raw: unknown): DiscordModulesConfig {
+  const record = isPlainObject(raw) ? raw : {};
+  const resolved: DiscordModulesConfig = { ...DEFAULT_DISCORD_MODULES };
+  for (const key of DISCORD_MODULE_KEYS) {
+    if (typeof record[key] === "boolean") {
+      resolved[key] = record[key];
+    }
+  }
+  return resolved;
+}
+
+/** Lecture défensive des templates d'annonces Discord (clé absente ou vide ➜ `null`, repli i18n). */
+export function readDiscordTemplatesConfig(raw: unknown): NormalizedDiscordTemplatesConfig {
+  const record = isPlainObject(raw) ? raw : {};
+  return {
+    registration_open: readOptionalNonEmptyString(record, "registration_open"),
+    team_registered: readOptionalNonEmptyString(record, "team_registered"),
+    checkin: readOptionalNonEmptyString(record, "checkin"),
+    match_result: readOptionalNonEmptyString(record, "match_result"),
+    tournament_end: readOptionalNonEmptyString(record, "tournament_end"),
+  };
+}
+
 export interface TournamentDiscordConfig {
   category_id?: string | null;
   announcement_channel_id?: string | null;
@@ -268,6 +426,10 @@ export interface TournamentDiscordConfig {
   captain_role_id?: string | null;
   to_role_id?: string | null;
   registration_message_id?: string | null;
+  end_announcement_message_id?: string | null;
+  registration_modal_mode?: DiscordRegistrationModalMode | null;
+  modules?: DiscordModulesPatch | null;
+  templates?: DiscordTemplatesPatch | null;
 }
 
 export interface NormalizedTournamentDiscordConfig {
@@ -278,9 +440,13 @@ export interface NormalizedTournamentDiscordConfig {
   captain_role_id: string | null;
   to_role_id: string | null;
   registration_message_id: string | null;
+  end_announcement_message_id: string | null;
+  registration_modal_mode: DiscordRegistrationModalMode;
+  modules: DiscordModulesConfig;
+  templates: NormalizedDiscordTemplatesConfig;
 }
 
-const TOURNAMENT_DISCORD_CONFIG_KEYS = [
+const TOURNAMENT_DISCORD_STRING_KEYS = [
   "category_id",
   "announcement_channel_id",
   "registration_channel_id",
@@ -288,6 +454,7 @@ const TOURNAMENT_DISCORD_CONFIG_KEYS = [
   "captain_role_id",
   "to_role_id",
   "registration_message_id",
+  "end_announcement_message_id",
 ] as const;
 
 function readOptionalNonEmptyString(record: Record<string, unknown>, key: string): string | null {
@@ -295,9 +462,10 @@ function readOptionalNonEmptyString(record: Record<string, unknown>, key: string
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
-/** Lecture typée et défensive de `tournaments.discord_config` (RFC 0001 / #101). */
+/** Lecture typée et défensive de `tournaments.discord_config` (RFC 0001 / #101 / #142). */
 export function readTournamentDiscordConfig(discordConfig: unknown): NormalizedTournamentDiscordConfig {
   const record = isPlainObject(discordConfig) ? discordConfig : {};
+  const parsedModalMode = DiscordRegistrationModalModeSchema.safeParse(record.registration_modal_mode);
   return {
     category_id: readOptionalNonEmptyString(record, "category_id"),
     announcement_channel_id: readOptionalNonEmptyString(record, "announcement_channel_id"),
@@ -306,6 +474,10 @@ export function readTournamentDiscordConfig(discordConfig: unknown): NormalizedT
     captain_role_id: readOptionalNonEmptyString(record, "captain_role_id"),
     to_role_id: readOptionalNonEmptyString(record, "to_role_id"),
     registration_message_id: readOptionalNonEmptyString(record, "registration_message_id"),
+    end_announcement_message_id: readOptionalNonEmptyString(record, "end_announcement_message_id"),
+    registration_modal_mode: parsedModalMode.success ? parsedModalMode.data : "INDIVIDUAL_FIELDS",
+    modules: readDiscordModulesConfig(record.modules),
+    templates: readDiscordTemplatesConfig(record.templates),
   };
 }
 
@@ -315,13 +487,63 @@ export function mergeTournamentDiscordConfig(
   patch: Partial<TournamentDiscordConfig>,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = isPlainObject(current) ? { ...current } : {};
-  for (const key of TOURNAMENT_DISCORD_CONFIG_KEYS) {
+  for (const key of TOURNAMENT_DISCORD_STRING_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
     const raw = patch[key];
     if (typeof raw === "string" && raw.trim().length > 0) {
       next[key] = raw;
     } else {
       delete next[key];
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, "registration_modal_mode")) {
+    const parsedMode = DiscordRegistrationModalModeSchema.safeParse(patch.registration_modal_mode);
+    if (parsedMode.success) {
+      next.registration_modal_mode = parsedMode.data;
+    } else {
+      delete next.registration_modal_mode;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, "modules")) {
+    if (patch.modules && isPlainObject(patch.modules)) {
+      const mergedModules: Record<string, boolean> = isPlainObject(next.modules)
+        ? { ...(next.modules as Record<string, boolean>) }
+        : {};
+      for (const key of DISCORD_MODULE_KEYS) {
+        if (typeof patch.modules[key] === "boolean") {
+          mergedModules[key] = patch.modules[key];
+        }
+      }
+      if (Object.keys(mergedModules).length > 0) {
+        next.modules = mergedModules;
+      } else {
+        delete next.modules;
+      }
+    } else {
+      delete next.modules;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, "templates")) {
+    if (patch.templates && isPlainObject(patch.templates)) {
+      const mergedTemplates: Record<string, string> = isPlainObject(next.templates)
+        ? { ...(next.templates as Record<string, string>) }
+        : {};
+      for (const key of DISCORD_TEMPLATE_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(patch.templates, key)) continue;
+        const raw = patch.templates[key];
+        if (typeof raw === "string" && raw.trim().length > 0) {
+          mergedTemplates[key] = raw.trim();
+        } else {
+          delete mergedTemplates[key];
+        }
+      }
+      if (Object.keys(mergedTemplates).length > 0) {
+        next.templates = mergedTemplates;
+      } else {
+        delete next.templates;
+      }
+    } else {
+      delete next.templates;
     }
   }
   return next;
@@ -675,6 +897,7 @@ export const DiscordIntegrationConfigSchema = z
     registration_channel_id: NullableSnowflake,
     announcement_channel_id: NullableSnowflake,
     checkin_channel_id: NullableSnowflake,
+    modules: DiscordModulesConfigSchema,
   })
   .partial()
   .strict();
@@ -828,6 +1051,9 @@ export const UpdateTournamentSettingsSchema = z
     discord_checkin_channel_id: NullableSnowflake.optional(),
     discord_captain_role_id: NullableSnowflake.optional(),
     discord_to_role_id: NullableSnowflake.optional(),
+    discord_modules: DiscordModulesConfigSchema.optional(),
+    discord_templates: DiscordTemplatesConfigSchema.optional(),
+    discord_registration_modal_mode: DiscordRegistrationModalModeSchema.optional(),
     language: LocaleSchema.optional(),
   })
   .superRefine((data, ctx) => {
@@ -898,6 +1124,129 @@ export function validatePlayerIdentifier(
     return { ok: true, value: parsed.data };
   }
   return { ok: true, value: trimmed };
+}
+
+export interface DiscordParsedPlayer {
+  name: string;
+  friendCode: string;
+}
+
+export type DiscordPlayerParseErrorCode =
+  | "EMPTY_NAME"
+  | "INVALID_NAME"
+  | "PLAYER_ID_REQUIRED"
+  | "INVALID_FRIEND_CODE"
+  | "INVALID_PLAYER_ID";
+
+export type DiscordPlayerParseResult =
+  | { ok: true; player: DiscordParsedPlayer }
+  | { ok: false; code: DiscordPlayerParseErrorCode };
+
+function validateDiscordPlayerName(rawName: string): { ok: true; name: string } | { ok: false; code: "EMPTY_NAME" | "INVALID_NAME" } {
+  const name = rawName.trim();
+  if (name.length === 0) return { ok: false, code: "EMPTY_NAME" };
+  if (name.length > 50 || CONTROL_CHAR_REGEX.test(name)) return { ok: false, code: "INVALID_NAME" };
+  return { ok: true, name };
+}
+
+/**
+ * REG-02 / REG-13 (#142) : Parse une ligne joueur issue d'une modale Discord selon la configuration
+ * `player_id_type` / `player_id_required` partagée avec le Web (`validatePlayerIdentifier`).
+ * Aucune regex utilisateur (anti-ReDoS) : séparateurs déterministes `|`, ` - ` et formats dédiés Switch/Riot.
+ */
+export function parseDiscordPlayerInput(
+  input: string,
+  config: Pick<TournamentPlayerIdConfig, "type" | "required">,
+): DiscordPlayerParseResult {
+  const trimmed = typeof input === "string" ? input.trim() : "";
+  if (trimmed.length === 0) {
+    return { ok: false, code: "EMPTY_NAME" };
+  }
+
+  if (config.type === "NONE") {
+    const nameCheck = validateDiscordPlayerName(trimmed);
+    if (!nameCheck.ok) return nameCheck;
+    return { ok: true, player: { name: nameCheck.name, friendCode: "" } };
+  }
+
+  let rawName = trimmed;
+  let rawId = "";
+
+  const pipeIdx = trimmed.indexOf("|");
+  if (pipeIdx !== -1) {
+    rawName = trimmed.slice(0, pipeIdx).trim();
+    rawId = trimmed.slice(pipeIdx + 1).trim();
+  } else if (config.type === "SWITCH_FC") {
+    const fcMatch = /^(.+?)\s*(SW-\d{4}-\d{4}-\d{4})$/i.exec(trimmed);
+    if (fcMatch && fcMatch[1] && fcMatch[2]) {
+      rawName = fcMatch[1].replace(/[-:\s]+$/, "").trim();
+      rawId = fcMatch[2].trim();
+    } else {
+      const partialSwitchIdx = trimmed.search(/\bSW-/i);
+      if (partialSwitchIdx !== -1) {
+        rawName = trimmed.slice(0, partialSwitchIdx).replace(/[-:\s]+$/, "").trim();
+        rawId = trimmed.slice(partialSwitchIdx).trim();
+      } else if (config.required) {
+        return { ok: false, code: "INVALID_FRIEND_CODE" };
+      }
+    }
+  } else {
+    const dashSepIdx = trimmed.indexOf(" - ");
+    if (dashSepIdx !== -1) {
+      rawName = trimmed.slice(0, dashSepIdx).trim();
+      rawId = trimmed.slice(dashSepIdx + 3).trim();
+    } else if (config.type === "RIOT_ID") {
+      const lastSpaceIdx = trimmed.lastIndexOf(" ");
+      if (lastSpaceIdx > 0) {
+        const tail = trimmed.slice(lastSpaceIdx + 1);
+        if (tail.includes("#") && !tail.startsWith("#") && !tail.endsWith("#")) {
+          rawName = trimmed.slice(0, lastSpaceIdx).trim();
+          rawId = tail.trim();
+        }
+      }
+    }
+  }
+
+  const nameCheck = validateDiscordPlayerName(rawName);
+  if (!nameCheck.ok) return nameCheck;
+
+  const idCheck = validatePlayerIdentifier(rawId, config);
+  if (!idCheck.ok) {
+    return { ok: false, code: idCheck.code };
+  }
+
+  return { ok: true, player: { name: nameCheck.name, friendCode: idCheck.value } };
+}
+
+export interface DiscordMultilineRosterResult {
+  players: DiscordParsedPlayer[];
+  errors: { line: number; code: DiscordPlayerParseErrorCode }[];
+}
+
+/**
+ * REG-13 (#142) : Parse un champ texte multiligne (1 joueur par ligne) en ignorant les lignes vides.
+ */
+export function parseDiscordMultilineRoster(
+  text: string,
+  config: Pick<TournamentPlayerIdConfig, "type" | "required">,
+): DiscordMultilineRosterResult {
+  const players: DiscordParsedPlayer[] = [];
+  const errors: { line: number; code: DiscordPlayerParseErrorCode }[] = [];
+  const lines = text.split(/\r?\n/);
+
+  let playerLineIndex = 0;
+  for (const rawLine of lines) {
+    if (rawLine.trim().length === 0) continue;
+    playerLineIndex += 1;
+    const parsed = parseDiscordPlayerInput(rawLine, config);
+    if (parsed.ok) {
+      players.push(parsed.player);
+    } else {
+      errors.push({ line: playerLineIndex, code: parsed.code });
+    }
+  }
+
+  return { players, errors };
 }
 
 /** Sort des équipes non check-in au lancement : décision explicite du TO (LCH-01), jamais implicite. */

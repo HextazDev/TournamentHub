@@ -1,10 +1,14 @@
-import { Client, Guild, ChannelType, CategoryChannel, PermissionFlagsBits, OverwriteData, PermissionResolvable } from 'discord.js';
+import { Client, Guild, ChannelType, CategoryChannel, PermissionFlagsBits, OverwriteData, PermissionResolvable, EmbedBuilder, type TextChannel } from 'discord.js';
 import { supabase } from '../lib/supabase';
 import { tBot, getGuildLanguage } from '../i18n';
 import { DomainError } from '../utils/serverError';
+import { assertChannelInGuild } from '../utils/discordChannel';
+import { NO_DISCORD_MENTIONS, resolveTournamentPublicUrl } from '../utils/discordAnnouncement';
 import {
   mergeTournamentDiscordConfig,
   readTournamentDiscordConfig,
+  renderAnnouncementTemplate,
+  sanitizeDiscordMentions,
   type LaunchTournamentInput,
   type Tournament,
 } from '@hub/shared';
@@ -147,11 +151,16 @@ export class LifecycleService {
       .single();
     if (error || !tournament) throw new Error('Tournament not found');
 
+    // DISC-20 (#142) : module de création automatique des salons désactivé ➜ aucun salon créé.
+    const tournamentDiscordCfg = readTournamentDiscordConfig(tournament.discord_config);
+    if (!tournamentDiscordCfg.modules.auto_create_channels) {
+      return;
+    }
+
     const guild: Guild | undefined = discordClient.guilds.cache.get(guildId) || await discordClient.guilds.fetch(guildId).catch(() => undefined);
     if (!guild) throw new Error(`Guild ${guildId} not found by bot.`);
 
     // DISC-10 : seule l'erreur Discord 10003 (Unknown Channel) signifie une catégorie absente ; toute autre panne remonte.
-    const tournamentDiscordCfg = readTournamentDiscordConfig(tournament.discord_config);
     const existingCategory = tournamentDiscordCfg.category_id
       ? await guild.channels.fetch(tournamentDiscordCfg.category_id).catch((fetchErr: unknown) => {
           if (isUnknownChannelError(fetchErr)) return null;
@@ -224,15 +233,19 @@ export class LifecycleService {
       ...(discordCfg.captain_role_id ? { content: `<@&${discordCfg.captain_role_id}>` } : {}),
       embeds: [{
         title: tBot(lang, 'lifecycle.tournamentLaunchedTitle'),
-        description: tBot(lang, 'lifecycle.tournamentLaunchedDesc', { name: tournament.name }),
+        description: tBot(lang, 'lifecycle.tournamentLaunchedDesc', { name: sanitizeDiscordMentions(tournament.name) }),
         color: 0x3b82f6,
       }],
+      allowedMentions: discordCfg.captain_role_id ? { parse: [], roles: [discordCfg.captain_role_id] } : NO_DISCORD_MENTIONS,
     });
 
     if (discordCfg.announcement_channel_id) {
       const announcement = await guild.channels.fetch(discordCfg.announcement_channel_id).catch(() => null);
       if (announcement?.isTextBased()) {
-        await announcement.send(tBot(lang, 'lifecycle.tournamentActiveAnnounce', { name: tournament.name }));
+        await announcement.send({
+          content: tBot(lang, 'lifecycle.tournamentActiveAnnounce', { name: sanitizeDiscordMentions(tournament.name) }),
+          allowedMentions: NO_DISCORD_MENTIONS,
+        });
       }
     }
   }
@@ -249,6 +262,179 @@ export class LifecycleService {
     if (!data || data.length === 0) {
       throw new DomainError(400, 'Seul un tournoi en cours peut être clôturé.', { code: 'INVALID_STATUS' });
     }
+  }
+
+  /**
+   * DISC-21 (#142) : Annonce de clôture / podium du tournoi dans `announcement_channel_id`.
+   * Respecte `modules.announce_tournament_end`, `templates.tournament_end`, l'anti-mention (`DISC-19`)
+   * et l'idempotence (`end_announcement_message_id`) lors d'un rejeu `integrations/sync`.
+   */
+  static async announceTournamentCompleted(
+    tournamentId: string,
+    guildId: string,
+    discordClient: Client,
+  ): Promise<boolean> {
+    const { data: tournament, error } = await supabase
+      .from('tournaments')
+      .select('id, organization_id, name, discord_config')
+      .eq('id', tournamentId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!tournament) return false;
+
+    const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+    if (!discordCfg.modules.announce_tournament_end || !discordCfg.announcement_channel_id) {
+      return false;
+    }
+
+    const channel = (await discordClient.channels.fetch(discordCfg.announcement_channel_id).catch(() => null)) as TextChannel | null;
+    if (!channel || !channel.isTextBased()) {
+      throw new Error(`Impossible de trouver le salon d'annonces Discord ${discordCfg.announcement_channel_id}.`);
+    }
+    assertChannelInGuild(channel, guildId, discordCfg.announcement_channel_id);
+
+    // Idempotence sur rejeu (DISC-21) : si le message existe encore, ne pas republier.
+    if (
+      discordCfg.end_announcement_message_id &&
+      (await channel.messages.fetch(discordCfg.end_announcement_message_id).catch(() => null))
+    ) {
+      return false;
+    }
+
+    const lang = await getGuildLanguage(guildId, tournamentId);
+    const podiumNames = await this.resolveTournamentPodium(tournamentId);
+    const medals = ['🥇', '🥈', '🥉'] as const;
+    const winner = podiumNames[0] ?? '';
+    const podium = podiumNames
+      .slice(0, 3)
+      .map((teamName, idx) =>
+        tBot(lang, 'lifecycle.podiumLine', {
+          medal: medals[idx] ?? '🏅',
+          rank: idx + 1,
+          name: sanitizeDiscordMentions(teamName),
+        }),
+      )
+      .join('\n');
+
+    const url = await resolveTournamentPublicUrl(tournament.organization_id, tournamentId);
+    const description = discordCfg.templates.tournament_end
+      ? renderAnnouncementTemplate(discordCfg.templates.tournament_end, {
+          tournamentName: tournament.name,
+          winner,
+          podium,
+          url,
+        })
+      : winner
+        ? tBot(lang, 'lifecycle.tournamentEndedDescWithWinner', {
+            name: sanitizeDiscordMentions(String(tournament.name ?? '')),
+            winner: sanitizeDiscordMentions(winner),
+            podium,
+          })
+        : tBot(lang, 'lifecycle.tournamentEndedDescNoWinner', {
+            name: sanitizeDiscordMentions(String(tournament.name ?? '')),
+          });
+
+    const embed = new EmbedBuilder()
+      .setTitle(tBot(lang, 'lifecycle.tournamentEndedTitle', { name: sanitizeDiscordMentions(String(tournament.name ?? '')) }))
+      .setDescription(description)
+      .setColor(0xf59e0b);
+
+    const msg = await channel.send({ embeds: [embed], allowedMentions: NO_DISCORD_MENTIONS });
+    const { error: saveError } = await supabase
+      .from('tournaments')
+      .update({
+        discord_config: mergeTournamentDiscordConfig(tournament.discord_config, {
+          end_announcement_message_id: msg.id,
+        }),
+      })
+      .eq('id', tournamentId);
+    if (saveError) throw saveError;
+    return true;
+  }
+
+  /** Déduit le top 3 du tournoi depuis la dernière phase (bracket final ou classement). Renvoie [] si aucun résultat. */
+  private static async resolveTournamentPodium(tournamentId: string): Promise<string[]> {
+    const { data: phases } = await supabase
+      .from('phases')
+      .select('id, format, phase_order')
+      .eq('tournament_id', tournamentId);
+    const phaseRows = (phases ?? []) as { id: string; format?: string | null; phase_order?: number | null }[];
+    if (phaseRows.length === 0) return [];
+
+    const finalPhase = [...phaseRows].sort((a, b) => (b.phase_order ?? 0) - (a.phase_order ?? 0))[0];
+    if (!finalPhase) return [];
+
+    const rankedTeamIds: string[] = [];
+    const pushUnique = (id: string | null | undefined) => {
+      if (typeof id === 'string' && id.length > 0 && !rankedTeamIds.includes(id)) {
+        rankedTeamIds.push(id);
+      }
+    };
+
+    if (finalPhase.format === 'SINGLE_ELIM' || finalPhase.format === 'DOUBLE_ELIM') {
+      const { data: matches } = await supabase
+        .from('matches')
+        .select('round_number, match_number, team1_id, team2_id, team1_score, team2_score, status')
+        .eq('phase_id', finalPhase.id);
+      const finished = ((matches ?? []) as {
+        round_number?: number | null;
+        match_number?: number | null;
+        team1_id?: string | null;
+        team2_id?: string | null;
+        team1_score?: number | null;
+        team2_score?: number | null;
+        status?: string | null;
+      }[])
+        .filter((m) => (m.status === 'COMPLETED' || m.status === 'FF') && m.team1_id && m.team2_id && (m.team1_score ?? 0) !== (m.team2_score ?? 0))
+        .sort((a, b) => {
+          const roundDiff = (b.round_number ?? 0) - (a.round_number ?? 0);
+          if (roundDiff !== 0) return roundDiff;
+          return (b.match_number ?? 0) - (a.match_number ?? 0);
+        });
+
+      const finalMatch = finished[0];
+      if (finalMatch) {
+        const s1 = finalMatch.team1_score ?? 0;
+        const s2 = finalMatch.team2_score ?? 0;
+        pushUnique(s1 > s2 ? finalMatch.team1_id : finalMatch.team2_id);
+        pushUnique(s1 > s2 ? finalMatch.team2_id : finalMatch.team1_id);
+        // 3e place (perdant de la finale LB en Double Elim, ou d'une demi-finale en Single Elim)
+        const thirdCandidate = finished.find((m) => {
+          const loser = (m.team1_score ?? 0) > (m.team2_score ?? 0) ? m.team2_id : m.team1_id;
+          return typeof loser === 'string' && !rankedTeamIds.includes(loser);
+        });
+        if (thirdCandidate) {
+          const loser = (thirdCandidate.team1_score ?? 0) > (thirdCandidate.team2_score ?? 0) ? thirdCandidate.team2_id : thirdCandidate.team1_id;
+          pushUnique(loser);
+        }
+      }
+    } else {
+      const { data: standings } = await supabase
+        .from('phase_teams')
+        .select('team_id, points, wins')
+        .eq('phase_id', finalPhase.id);
+      const sorted = ((standings ?? []) as { team_id?: string | null; points?: number | null; wins?: number | null }[])
+        .sort((a, b) => {
+          const ptsDiff = (b.points ?? 0) - (a.points ?? 0);
+          if (ptsDiff !== 0) return ptsDiff;
+          return (b.wins ?? 0) - (a.wins ?? 0);
+        });
+      for (const row of sorted.slice(0, 3)) {
+        pushUnique(row.team_id);
+      }
+    }
+
+    if (rankedTeamIds.length === 0) return [];
+    const { data: teams } = await supabase
+      .from('teams')
+      .select('id, name')
+      .in('id', rankedTeamIds);
+    const nameById = new Map(
+      ((teams ?? []) as { id: string; name?: string | null }[])
+        .filter((t) => typeof t.name === 'string' && t.name.length > 0)
+        .map((t) => [t.id, t.name as string]),
+    );
+    return rankedTeamIds.map((id) => nameById.get(id)).filter((name): name is string => Boolean(name));
   }
 
   /** Supprime la catégorie Discord du tournoi et ses salons. Sans effet si elle n'existe plus (10003, rejeu). */
@@ -293,6 +479,9 @@ export class LifecycleService {
 
       const tournament = phase.tournaments;
       const tournamentDiscordCfg = readTournamentDiscordConfig(tournament.discord_config);
+      if (!tournamentDiscordCfg.modules.auto_create_channels) {
+        return false;
+      }
       if (!tournamentDiscordCfg.category_id) {
         throw new DomainError(409, 'Tournament does not have an active Discord Category. Please launch the tournament first.');
       }

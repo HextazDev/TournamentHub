@@ -7,10 +7,12 @@ import { getAuthenticatedGuildId, resolveOrganization, verifyTournamentOrganizat
 import {
   canPerform,
   CreateTournamentSchema,
+  DiscordModulesConfigSchema,
   LaunchTournamentSchema,
   mergeTournamentDiscordConfig,
   normalizeTournamentPlayerIdFields,
   readTournamentDiscordConfig,
+  resolveEffectiveDiscordModalMode,
   resolveTournamentPlayerIdConfig,
   UpdateTournamentSettingsSchema,
   type IntegrationWarning,
@@ -128,8 +130,9 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
       }
     }
 
-    // AUD-DAT-03 : n'hériter des salons/rôles Discord par défaut que si l'intégration DISCORD est active.
+    // AUD-DAT-03 : n'hériter des salons/rôles/modules Discord par défaut que si l'intégration DISCORD est active.
     const discordCfg = org.discordEnabled ? org.discordConfig : {};
+    const inheritedModules = DiscordModulesConfigSchema.safeParse(discordCfg.modules);
     const initialDiscordConfig = mergeTournamentDiscordConfig(
       {},
       {
@@ -150,6 +153,9 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
         to_role_id:
           discord_to_role_id ||
           (typeof discordCfg.to_role_id === "string" ? discordCfg.to_role_id : null),
+        ...(inheritedModules.success && Object.keys(inheritedModules.data).length > 0
+          ? { modules: inheritedModules.data }
+          : {}),
       },
     );
 
@@ -215,6 +221,7 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
       start_at, checkin_start_at, checkin_end_at, checkin_mode,
       discord_registration_channel_id, discord_announcement_channel_id,
       discord_checkin_channel_id, discord_captain_role_id, discord_to_role_id,
+      discord_modules, discord_templates, discord_registration_modal_mode,
       language,
     } = parsed.data;
 
@@ -296,6 +303,15 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
       }
     }
 
+    const nextParticipationMode =
+      participation_mode ?? (currentTournament.participation_mode === "FFA" ? "FFA" : "TEAM");
+    const nextTeamSize =
+      nextParticipationMode === "FFA"
+        ? null
+        : team_size !== undefined
+          ? team_size
+          : (currentTournament.team_size ?? null);
+
     // AUD-DAT-01 : seuls les champs explicitement fournis modifient `discord_config` (un PUT partiel préserve les autres clés).
     const discordPatch: Partial<TournamentDiscordConfig> = {};
     if (discord_registration_channel_id !== undefined) {
@@ -317,16 +333,22 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
         discordPatch.to_role_id = discord_to_role_id;
       }
     }
+    if (discord_modules !== undefined) {
+      discordPatch.modules = discord_modules;
+    }
+    if (discord_templates !== undefined) {
+      discordPatch.templates = discord_templates;
+    }
+    if (discord_registration_modal_mode !== undefined) {
+      discordPatch.registration_modal_mode = resolveEffectiveDiscordModalMode(discord_registration_modal_mode, {
+        participation_mode: nextParticipationMode,
+        team_size: nextTeamSize,
+      });
+    } else if (typeof nextTeamSize === "number" && nextTeamSize > 4 && currentDiscordCfg.registration_modal_mode !== "MULTILINE_ROSTER") {
+      discordPatch.registration_modal_mode = "MULTILINE_ROSTER";
+    }
     const nextDiscordConfig = mergeTournamentDiscordConfig(currentTournament.discord_config, discordPatch);
 
-    const nextParticipationMode =
-      participation_mode ?? (currentTournament.participation_mode === "FFA" ? "FFA" : "TEAM");
-    const nextTeamSize =
-      nextParticipationMode === "FFA"
-        ? null
-        : team_size !== undefined
-          ? team_size
-          : (currentTournament.team_size ?? null);
     const nextGameType = game_type !== undefined ? game_type : (currentTournament.game_type ?? "GENERIC");
     const nextPlatform = platform !== undefined ? platform : (currentTournament.platform ?? "CROSSPLAY");
     const nextMatchFormatSummary =

@@ -380,5 +380,159 @@ describe("INT-04 (#102): handlers DiscordIntegrationPlugin", () => {
     const staffEmbed = (phaseChannel.send.mock.calls[0]?.[0] as { embeds: { data: { title?: string } }[] }).embeds[0]?.data;
     expect(staffEmbed?.title).toContain("arbitré");
   });
+
+  it("DISC-20: désactiver chaque module Discord coupe uniquement l'effet correspondant", async () => {
+    const regChannel = makeTextChannel("ch-reg");
+    const checkinChannel = makeTextChannel("ch-checkin");
+    const phaseChannel = makeTextChannel("ch-phase");
+    const annChannel = makeTextChannel("ch-ann");
+    const guildChannelsCreate = vi.fn();
+    const guild = {
+      id: GUILD_ID,
+      roles: { everyone: { id: "everyone" } },
+      channels: {
+        create: guildChannelsCreate,
+        fetch: vi.fn(async () => null),
+        cache: new Map(),
+      },
+      members: { fetch: vi.fn(async () => ({ id: "123" })) },
+    };
+    const client = {
+      channels: {
+        fetch: vi.fn(async (id: string) => {
+          if (id === "ch-reg") return regChannel;
+          if (id === "ch-checkin") return checkinChannel;
+          if (id === "ch-phase") return phaseChannel;
+          if (id === "ch-ann") return annChannel;
+          return null;
+        }),
+      },
+      guilds: { cache: new Map([[GUILD_ID, guild]]), fetch: vi.fn(async () => guild) },
+    };
+
+    db.current!.tables.tournaments![0]!.discord_config = {
+      registration_channel_id: "ch-reg",
+      checkin_channel_id: "ch-checkin",
+      announcement_channel_id: "ch-ann",
+      captain_role_id: "role-cap",
+      modules: {
+        announce_registration_open: false,
+        announce_team_registered: false,
+        announce_checkin: false,
+        announce_match_results: false,
+        announce_tournament_end: false,
+        auto_create_channels: false,
+        assign_captain_role: false,
+        rename_captain_nickname: false,
+      },
+    };
+    db.current!.tables.tournaments![0]!.checkin_message_id = "msg-1";
+
+    await IntegrationBus.emit("onRegistrationOpened", { organizationId: ORG_ID, tournamentId: T_ID, discordClient: client as never });
+    await IntegrationBus.emit("onTeamRegistered", { organizationId: ORG_ID, tournamentId: T_ID, teamId: TEAM_1, discordClient: client as never });
+    await IntegrationBus.emit("onCheckinOpened", { organizationId: ORG_ID, tournamentId: T_ID, discordClient: client as never });
+    await IntegrationBus.emit("onCheckinClosed", { organizationId: ORG_ID, tournamentId: T_ID, discordClient: client as never });
+    await IntegrationBus.emit("onTournamentLaunched", { organizationId: ORG_ID, tournamentId: T_ID, discordClient: client as never });
+    await IntegrationBus.emit("onMatchCompleted", {
+      organizationId: ORG_ID,
+      phaseId: PHASE_ID,
+      matchId: MATCH_1,
+      discordClient: client as never,
+      data: { source: "WEB_CAPTAIN", status: "COMPLETED", team1_score: 2, team2_score: 1 },
+    });
+    await IntegrationBus.emit("onTournamentCompleted", { organizationId: ORG_ID, tournamentId: T_ID, discordClient: client as never });
+
+    expect(regChannel.send).not.toHaveBeenCalled();
+    expect(checkinChannel.send).not.toHaveBeenCalled();
+    expect(phaseChannel.send).not.toHaveBeenCalled();
+    expect(annChannel.send).not.toHaveBeenCalled();
+    expect(guildChannelsCreate).not.toHaveBeenCalled();
+  });
+
+  it("DISC-19 / DISC-21: applique les templates personnalisés avec anti-mention et publie le podium de fin idempotent", async () => {
+    const regChannel = makeTextChannel("ch-reg");
+    const phaseChannel = makeTextChannel("ch-phase");
+    const annChannel = makeTextChannel("ch-ann");
+    const client = {
+      channels: {
+        fetch: vi.fn(async (id: string) => {
+          if (id === "ch-reg") return regChannel;
+          if (id === "ch-phase") return phaseChannel;
+          if (id === "ch-ann") return annChannel;
+          return null;
+        }),
+      },
+      guilds: { cache: new Map(), fetch: vi.fn(async () => null) },
+    };
+
+    db.current!.tables.teams![0]!.name = "Alpha @everyone";
+    db.current!.tables.tournaments![0]!.discord_config = {
+      registration_channel_id: "ch-reg",
+      announcement_channel_id: "ch-ann",
+      captain_role_id: "role-cap",
+      templates: {
+        team_registered: "Bienvenue {teamName} (#{teamCount}) sur {tournamentName}\n{roster}",
+        match_result: "[{phaseName}] {team1} {score1}-{score2} {team2} (Gagnant: {winner})",
+        tournament_end: "Clôture {tournamentName} ! Vainqueur : {winner}\n{podium}",
+      },
+    };
+
+    const w1 = await IntegrationBus.emit("onTeamRegistered", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      teamId: TEAM_1,
+      discordClient: client as never,
+    });
+    expect(w1).toEqual([]);
+    const regPayload = regChannel.send.mock.calls[0]?.[0] as {
+      allowedMentions?: { parse?: string[] };
+      embeds: { description?: string }[];
+    };
+    expect(regPayload.allowedMentions).toEqual({ parse: [] });
+    expect(regPayload.embeds[0]?.description).toContain("(#2)");
+    expect(regPayload.embeds[0]?.description).not.toMatch(/@everyone/i);
+
+    const w2 = await IntegrationBus.emit("onMatchCompleted", {
+      organizationId: ORG_ID,
+      phaseId: PHASE_ID,
+      matchId: MATCH_1,
+      discordClient: client as never,
+      data: { source: "WEB_CAPTAIN", status: "COMPLETED", team1_score: 2, team2_score: 1 },
+    });
+    expect(w2).toEqual([]);
+    const matchPayload = phaseChannel.send.mock.calls[0]?.[0] as {
+      allowedMentions?: { parse?: string[] };
+      embeds: { data?: { description?: string } }[];
+    };
+    expect(matchPayload.allowedMentions).toEqual({ parse: [] });
+    expect(matchPayload.embeds[0]?.data?.description).toContain("[Top 8]");
+    expect(matchPayload.embeds[0]?.data?.description).toContain("2-1");
+    expect(matchPayload.embeds[0]?.data?.description).not.toMatch(/@everyone/i);
+
+    const w3 = await IntegrationBus.emit("onTournamentCompleted", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+    expect(w3).toEqual([]);
+    expect(annChannel.send).toHaveBeenCalledTimes(1);
+    const endPayload = annChannel.send.mock.calls[0]?.[0] as {
+      allowedMentions?: { parse?: string[] };
+      embeds: { data?: { description?: string } }[];
+    };
+    expect(endPayload.allowedMentions).toEqual({ parse: [] });
+    expect(endPayload.embeds[0]?.data?.description).toContain("Autumn Cup");
+    expect(endPayload.embeds[0]?.data?.description).not.toMatch(/@everyone/i);
+
+    // Idempotence sur rejeu : end_announcement_message_id empêche un second envoi
+    const w4 = await IntegrationBus.emit("onTournamentCompleted", {
+      organizationId: ORG_ID,
+      tournamentId: T_ID,
+      discordClient: client as never,
+    });
+    expect(w4).toEqual([]);
+    expect(annChannel.send).toHaveBeenCalledTimes(1);
+  });
 });
+
 

@@ -6,10 +6,11 @@ import { LifecycleService } from "./LifecycleService";
 import { IntegrationBus } from "./IntegrationBus";
 import { tBot, getGuildLanguage, getPhaseLanguage, isBotLocale, resolveDiscordFallbackLocale, type BotLocale } from "../i18n";
 import { logger } from "../utils/logger";
-import { isFinishedMatchStatus, isSyntheticDiscordId } from "@hub/shared";
+import { isFinishedMatchStatus, isSyntheticDiscordId, readTournamentDiscordConfig, renderAnnouncementTemplate, sanitizeDiscordMentions } from "@hub/shared";
 import { resolveActiveDiscordGuild, resolveOrganization, unwrapSingle, type ResolvedOrganization } from "../utils/tenant";
 import { assertChannelInGuild, isChannelInGuild } from "../utils/discordChannel";
 import { truncateDiscordText } from "../utils/discordText";
+import { NO_DISCORD_MENTIONS } from "../utils/discordAnnouncement";
 
 type MatchValidationUpdate = { status: "COMPLETED" } | { status: "CONTESTED" };
 
@@ -44,13 +45,16 @@ interface ProgressPhaseRow {
 
 interface ScopedTournamentRow {
   id?: string;
+  name?: string | null;
   organization_id?: string | null;
   status?: string | null;
   language?: string | null;
+  discord_config?: unknown;
 }
 
 interface ScopedPhaseRow {
   id?: string;
+  name?: string | null;
   tournament_id?: string | null;
   discord_channel_id?: string | null;
   tournaments?: ScopedTournamentRow | ScopedTournamentRow[] | null;
@@ -91,6 +95,7 @@ type ScopedMatchResolution =
       teamA: ScopedTeamRow | undefined;
       teamB: ScopedTeamRow | undefined;
       phase: ScopedPhaseRow | undefined;
+      tournament: ScopedTournamentRow;
     }
   | {
       ok: false;
@@ -155,7 +160,7 @@ export class ScoreService {
     const { data, error: matchError } = await supabase
       .from("matches")
       .select(
-        "*, teamA:teams!matches_team1_id_fkey(id, name, captain_discord_id), teamB:teams!matches_team2_id_fkey(id, name, captain_discord_id), phases!inner(id, tournament_id, discord_channel_id, tournaments!inner(id, organization_id, status, language))",
+        "*, teamA:teams!matches_team1_id_fkey(id, name, captain_discord_id), teamB:teams!matches_team2_id_fkey(id, name, captain_discord_id), phases!inner(id, name, tournament_id, discord_channel_id, tournaments!inner(id, name, organization_id, status, language, discord_config))",
       )
       .eq("id", matchId)
       .single();
@@ -191,6 +196,7 @@ export class ScoreService {
       teamA: unwrapSingle(match.teamA),
       teamB: unwrapSingle(match.teamB),
       phase,
+      tournament: tourney,
     };
   }
 
@@ -566,13 +572,30 @@ export class ScoreService {
       if (outcome === "already_processed") return this.rejectProcessedClick(interaction, lang, matchId, "WAITING_VALIDATION");
 
       const teamName = clickedTeam.name || tBot(lang, "score.unknownTeam");
+      const discordCfg = readTournamentDiscordConfig(resolved.tournament.discord_config);
+      const unknownTeam = tBot(lang, "score.unknownTeam");
+      const team1Name = teamA?.name || unknownTeam;
+      const team2Name = teamB?.name || unknownTeam;
+      const winnerName = score1 > score2 ? team1Name : score2 > score1 ? team2Name : "";
+      const validatedDescription = discordCfg.templates.match_result
+        ? renderAnnouncementTemplate(discordCfg.templates.match_result, {
+            tournamentName: resolved.tournament.name ?? "",
+            phaseName: phase?.name || tBot(lang, "score.unknownPhase"),
+            team1: team1Name,
+            team2: team2Name,
+            score1,
+            score2,
+            winner: winnerName,
+          })
+        : tBot(lang, "score.scoreValidatedDesc", { teamName: sanitizeDiscordMentions(teamName), score1, score2 });
+
       const embedBase = interaction.message.embeds[0];
       let updatedEmbed: EmbedBuilder | null = null;
       if (embedBase) {
         updatedEmbed = EmbedBuilder.from(embedBase)
           .setTitle(tBot(lang, "score.scoreValidatedTitle"))
           .setColor(0x00ff00)
-          .setDescription(tBot(lang, "score.scoreValidatedDesc", { teamName, score1, score2 }))
+          .setDescription(validatedDescription)
           .setFooter({ text: tBot(lang, "score.scoreValidatedFooter") });
 
         await interaction.editReply({ content: tBot(lang, "score.matchFinished"), embeds: [updatedEmbed], components: [] });
@@ -580,12 +603,12 @@ export class ScoreService {
         await interaction.editReply({ content: tBot(lang, "score.scoreValidatedShort"), components: [] });
       }
 
-      // Si la validation provient du message éphémère de /score, publier la confirmation dans le salon du match (AUD-ARC-01).
+      // Si la validation provient du message éphémère de /score, publier la confirmation dans le salon du match (AUD-ARC-01 / DISC-20).
       const publicTargetChannel = isEphemeralMessage ? await resolvePublicTargetChannel() : undefined;
-      if (isEphemeralMessage && publicTargetChannel) {
+      if (isEphemeralMessage && publicTargetChannel && discordCfg.modules.announce_match_results) {
         const publicPayload = updatedEmbed
-          ? { content: tBot(lang, "score.matchFinished"), embeds: [updatedEmbed] }
-          : { content: tBot(lang, "score.scoreValidatedShort") };
+          ? { content: tBot(lang, "score.matchFinished"), embeds: [updatedEmbed], allowedMentions: NO_DISCORD_MENTIONS }
+          : { content: tBot(lang, "score.scoreValidatedShort"), allowedMentions: NO_DISCORD_MENTIONS };
         await publicTargetChannel.send(publicPayload).catch((err: unknown) => {
           logger.warn(`[ScoreService] Échec d'annonce publique du score validé pour le match ${matchId}:`, err);
         });
@@ -733,6 +756,34 @@ export class ScoreService {
     }
     if (!match) return;
 
+    let phaseName = "";
+    let tournamentName = "";
+    let discordConfig: unknown = null;
+    if (typeof match.phase_id === "string" && match.phase_id) {
+      const { data: phaseRow } = await supabase
+        .from("phases")
+        .select("id, name, tournament_id")
+        .eq("id", match.phase_id)
+        .maybeSingle();
+      if (phaseRow) {
+        phaseName = typeof phaseRow.name === "string" ? phaseRow.name : "";
+        if (typeof phaseRow.tournament_id === "string" && phaseRow.tournament_id) {
+          const { data: tourneyRow } = await supabase
+            .from("tournaments")
+            .select("id, name, discord_config")
+            .eq("id", phaseRow.tournament_id)
+            .maybeSingle();
+          if (tourneyRow) {
+            tournamentName = typeof tourneyRow.name === "string" ? tourneyRow.name : "";
+            discordConfig = tourneyRow.discord_config;
+          }
+        }
+      }
+    }
+
+    const discordCfg = readTournamentDiscordConfig(discordConfig);
+    if (!discordCfg.modules.announce_match_results) return;
+
     const channel = await this.resolveMatchChannel(match, discordClient, {
       expectedGuildId: guildId,
       throwOnCrossGuild: true,
@@ -753,6 +804,7 @@ export class ScoreService {
     const status = options.status ?? match.status;
     const score1 = options.team1Score ?? match.team1_score ?? 0;
     const score2 = options.team2Score ?? match.team2_score ?? 0;
+    const winnerName = score1 > score2 ? team1Name : score2 > score1 ? team2Name : "";
     const isStaffArbitrated = options.source === "TO_FORCE" || options.source === "WEB_STAFF";
 
     const title =
@@ -762,24 +814,33 @@ export class ScoreService {
           ? tBot(lang, "score.toScoreForcedTitle")
           : tBot(lang, "score.webScoreValidatedTitle");
     const color = status === "FF" ? 0xf59e0b : isStaffArbitrated ? 0x3b82f6 : 0x22c55e;
-    const description =
-      typeof match.match_number === "number"
+    const description = discordCfg.templates.match_result
+      ? renderAnnouncementTemplate(discordCfg.templates.match_result, {
+          tournamentName,
+          phaseName: phaseName || tBot(lang, "score.unknownPhase"),
+          team1: team1Name,
+          team2: team2Name,
+          score1,
+          score2,
+          winner: winnerName,
+        })
+      : typeof match.match_number === "number"
         ? tBot(lang, "score.matchResultSummaryWithNumber", {
             number: match.match_number,
-            team1: team1Name,
+            team1: sanitizeDiscordMentions(team1Name),
             score1,
-            team2: team2Name,
+            team2: sanitizeDiscordMentions(team2Name),
             score2,
           })
         : tBot(lang, "score.matchResultSummary", {
-            team1: team1Name,
+            team1: sanitizeDiscordMentions(team1Name),
             score1,
-            team2: team2Name,
+            team2: sanitizeDiscordMentions(team2Name),
             score2,
           });
 
     const embed = new EmbedBuilder().setTitle(title).setDescription(description).setColor(color);
-    await channel.send({ embeds: [embed] });
+    await channel.send({ embeds: [embed], allowedMentions: NO_DISCORD_MENTIONS });
   }
 
   public static async progressTeams(

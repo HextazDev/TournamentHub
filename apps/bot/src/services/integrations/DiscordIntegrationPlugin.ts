@@ -115,6 +115,7 @@ export const discordIntegrationPlugin: IntegrationPlugin = {
   async onTournamentCompleted(ctx: IntegrationEventContext): Promise<void> {
     if (!ctx.tournamentId) return;
     const { client, guildId } = requireDiscord(ctx);
+    await LifecycleService.announceTournamentCompleted(ctx.tournamentId, guildId, client);
     await LifecycleService.deleteDiscordCategory(ctx.tournamentId, guildId, client);
   },
 

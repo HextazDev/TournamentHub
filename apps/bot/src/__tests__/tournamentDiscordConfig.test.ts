@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { mergeTournamentDiscordConfig, readTournamentDiscordConfig } from "@hub/shared";
+import { DEFAULT_DISCORD_MODULES, mergeTournamentDiscordConfig, readTournamentDiscordConfig } from "@hub/shared";
 
-describe("Tournament discord_config helpers (#101)", () => {
+const EMPTY_TEMPLATES = {
+  registration_open: null,
+  team_registered: null,
+  checkin: null,
+  match_result: null,
+  tournament_end: null,
+};
+
+describe("Tournament discord_config helpers (#101 / #142)", () => {
   it("reads populated discord_config keys cleanly", () => {
     const cfg = readTournamentDiscordConfig({
       category_id: "111111111111111111",
@@ -21,6 +29,10 @@ describe("Tournament discord_config helpers (#101)", () => {
       captain_role_id: "555555555555555555",
       to_role_id: "666666666666666666",
       registration_message_id: "777777777777777777",
+      end_announcement_message_id: null,
+      registration_modal_mode: "INDIVIDUAL_FIELDS",
+      modules: { ...DEFAULT_DISCORD_MODULES },
+      templates: { ...EMPTY_TEMPLATES },
     });
   });
 
@@ -33,6 +45,10 @@ describe("Tournament discord_config helpers (#101)", () => {
       captain_role_id: null,
       to_role_id: null,
       registration_message_id: null,
+      end_announcement_message_id: null,
+      registration_modal_mode: "INDIVIDUAL_FIELDS",
+      modules: { ...DEFAULT_DISCORD_MODULES },
+      templates: { ...EMPTY_TEMPLATES },
     };
 
     expect(readTournamentDiscordConfig(null)).toEqual(empty);

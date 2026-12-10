@@ -234,6 +234,8 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
               organization_id: "org-1",
               status: "REGISTRATION",
               language: "en",
+              player_id_type: "SWITCH_FC",
+              player_id_required: true,
               discord_config: {},
             },
             error: null,
@@ -348,5 +350,174 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     expect(mockShowModal).toHaveBeenCalledTimes(1);
     const modalData = mockShowModal.mock.calls[0]?.[0]?.data;
     expect(modalData?.title).toBe("Inscription - Roster Principal");
+  });
+
+  it("REG-13: verrouille la modale sur MULTILINE_ROSTER pour un tournoi 5v5 (RIOT_ID) et inscrit 5 titulaires", async () => {
+    const tournamentId = "tourney-5v5";
+    const mockShowModal = vi.fn().mockResolvedValue(undefined);
+    const mockReply = vi.fn().mockResolvedValue(undefined);
+
+    (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "tournaments") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: {
+              id: tournamentId,
+              organization_id: "org-1",
+              status: "REGISTRATION",
+              language: "fr",
+              participation_mode: "TEAM",
+              team_size: 5,
+              player_id_type: "RIOT_ID",
+              player_id_required: true,
+              discord_config: { registration_modal_mode: "INDIVIDUAL_FIELDS" },
+            },
+            error: null,
+          }),
+        };
+      }
+      if (table === "teams") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockResolvedValue({ count: 0, error: null }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        single: vi.fn().mockResolvedValue({ data: null, error: null }),
+      };
+    });
+
+    await RegistrationService.handleInteraction({
+      isButton: () => true,
+      isModalSubmit: () => false,
+      customId: `btn_register_${tournamentId}`,
+      guildId: "guild-1",
+      showModal: mockShowModal,
+    } as never);
+
+    expect(mockShowModal).toHaveBeenCalledTimes(1);
+    const modal = mockShowModal.mock.calls[0]?.[0];
+    // 2 champs seulement : team_name + roster_lines (Paragraph)
+    expect(modal?.components).toHaveLength(2);
+    expect(modal?.components?.[1]?.components?.[0]?.data?.custom_id).toBe("roster_lines");
+
+    // Soumission de 5 joueurs valides en multiligne
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: `modal_register_main_${tournamentId}`,
+      guildId: "guild-1",
+      user: { id: "cap-5v5" },
+      fields: {
+        getTextInputValue: (id: string) =>
+          id === "team_name"
+            ? "Valorant Five"
+            : "Jett | Jett#EUW\nSova | Sova#EUW\nOmen | Omen#EUW\nSage | Sage#EUW\nKilljoy | KJ#EUW",
+      },
+      reply: mockReply,
+    } as never);
+
+    expect(mockReply).toHaveBeenCalledTimes(1);
+    expect(mockReply.mock.calls[0]?.[0]?.content).toContain("Valorant Five");
+  });
+
+  it("REG-13: mode FFA + NONE ouvre une modale solo 1 champ et finalise directement sans étape remplaçants", async () => {
+    const tournamentId = "tourney-ffa";
+    const mockShowModal = vi.fn().mockResolvedValue(undefined);
+    const mockDeferReply = vi.fn().mockResolvedValue(undefined);
+    const mockEditReply = vi.fn().mockResolvedValue(undefined);
+    const mockTeamMembersInsert = vi.fn().mockResolvedValue({ error: null });
+
+    (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "tournaments") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: {
+              id: tournamentId,
+              organization_id: "org-1",
+              status: "REGISTRATION",
+              language: "fr",
+              participation_mode: "FFA",
+              team_size: null,
+              player_id_type: "NONE",
+              player_id_required: false,
+              discord_config: { modules: { rename_captain_nickname: false, assign_captain_role: false } },
+            },
+            error: null,
+          }),
+        };
+      }
+      if (table === "teams") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockResolvedValue({ count: 0, error: null }),
+            }),
+          }),
+          insert: vi.fn().mockReturnValue({
+            select: vi.fn().mockReturnValue({
+              single: vi.fn().mockResolvedValue({
+                data: { id: "ffa-team-1", tournament_id: tournamentId, name: "SoloKing", captain_discord_id: "u-ffa" },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "team_members") {
+        return { insert: mockTeamMembersInsert };
+      }
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        single: vi.fn().mockResolvedValue({ data: null, error: null }),
+      };
+    });
+
+    await RegistrationService.handleInteraction({
+      isButton: () => true,
+      isModalSubmit: () => false,
+      customId: `btn_register_${tournamentId}`,
+      guildId: "guild-1",
+      showModal: mockShowModal,
+    } as never);
+    const modal = mockShowModal.mock.calls[0]?.[0];
+    expect(modal?.components).toHaveLength(1);
+    expect(modal?.components?.[0]?.components?.[0]?.data?.custom_id).toBe("ffa_player");
+
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: `modal_register_main_${tournamentId}`,
+      guildId: "guild-1",
+      user: { id: "u-ffa" },
+      fields: { getTextInputValue: () => "SoloKing" },
+      deferReply: mockDeferReply,
+      editReply: mockEditReply,
+      client: { channels: { fetch: vi.fn().mockResolvedValue(null) } },
+    } as never);
+
+    expect(mockTeamMembersInsert).toHaveBeenCalledTimes(1);
+    expect(mockTeamMembersInsert.mock.calls[0]?.[0]).toEqual([
+      {
+        team_id: "ffa-team-1",
+        user_id: "u-ffa",
+        ingame_name: "SoloKing",
+        is_captain: true,
+        friend_code: "",
+      },
+    ]);
+    const embedFields = mockEditReply.mock.calls[0]?.[0]?.embeds?.[0]?.fields;
+    expect(embedFields?.[0]?.value).toBe("Désactivé");
+    expect(embedFields?.[1]?.value).toBe("Désactivé");
   });
 });

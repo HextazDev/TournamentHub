@@ -24,8 +24,18 @@ import {
 import {
   isDiscordSnowflake,
   readTournamentDiscordConfig,
+  resolveEffectiveDiscordModalMode,
+  type DiscordModuleKey,
+  type DiscordModulesConfig,
+  type DiscordRegistrationModalMode,
+  type DiscordTemplateKey,
+  type ParticipationMode,
   type Tournament,
 } from "@hub/shared";
+import {
+  DiscordModularSettings,
+  type DiscordTemplatesFormState,
+} from "@/components/admin/DiscordModularSettings";
 
 interface DiscordOption {
   id: string;
@@ -119,6 +129,26 @@ export function SettingsClient({
   }, [guildId, discordGuildId, discordEnabled, tournament.id, t]);
 
   const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+  const [discordModules, setDiscordModules] = useState<DiscordModulesConfig>(() => ({ ...discordCfg.modules }));
+  const [discordModalMode, setDiscordModalMode] = useState<DiscordRegistrationModalMode>(
+    discordCfg.registration_modal_mode,
+  );
+  const [discordTemplates, setDiscordTemplates] = useState<DiscordTemplatesFormState>(() => ({
+    registration_open: discordCfg.templates.registration_open ?? "",
+    team_registered: discordCfg.templates.team_registered ?? "",
+    checkin: discordCfg.templates.checkin ?? "",
+    match_result: discordCfg.templates.match_result ?? "",
+    tournament_end: discordCfg.templates.tournament_end ?? "",
+  }));
+
+  const handleModuleChange = (key: DiscordModuleKey, checked: boolean) => {
+    setDiscordModules((prev) => ({ ...prev, [key]: checked }));
+  };
+
+  const handleTemplateChange = (key: DiscordTemplateKey, value: string) => {
+    setDiscordTemplates((prev) => ({ ...prev, [key]: value }));
+  };
+
   const settingsSchema = useMemo(
     () =>
       z
@@ -165,19 +195,33 @@ export function SettingsClient({
   const isCheckinDisabled = checkinMode === "DISABLED";
   const selectedGamePreset = useWatch({ control, name: "game_preset" });
   const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
+  const selectedTeamSizeRaw = useWatch({ control, name: "team_size" });
   const selectedPlayerIdType = useWatch({ control, name: "player_id_type" });
+
+  const parsedTeamSize =
+    selectedParticipationMode === "FFA" || !selectedTeamSizeRaw?.trim()
+      ? null
+      : Number.isInteger(Number(selectedTeamSizeRaw)) && Number(selectedTeamSizeRaw) >= 1
+        ? Number(selectedTeamSizeRaw)
+        : null;
 
   const onSubmit = async (data: SettingsFormValues) => {
     setMessage(null);
     setIsSaving(true);
 
     try {
+      const competitivePayload = toCompetitiveMetadataPayload(data);
+      const effectiveModalMode = resolveEffectiveDiscordModalMode(discordModalMode, {
+        participation_mode: competitivePayload.participation_mode,
+        team_size: competitivePayload.team_size,
+      });
+
       const res = await botApiFetch(`/api/tournaments/${tournament.id}/settings`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           guildId,
-          ...toCompetitiveMetadataPayload(data),
+          ...competitivePayload,
           checkin_mode: data.checkin_mode,
           start_at: data.start_at ? new Date(data.start_at).toISOString() : null,
           checkin_start_at: isCheckinDisabled || !data.checkin_start_at ? null : new Date(data.checkin_start_at).toISOString(),
@@ -188,6 +232,19 @@ export function SettingsClient({
           // Sans droit sur les rôles, ils ne sont pas envoyés : le bot conserve les valeurs enregistrées.
           ...(canManageRoles
             ? { discord_captain_role_id: data.discord_captain_role_id || null, discord_to_role_id: data.discord_to_role_id || null }
+            : {}),
+          ...(discordEnabled
+            ? {
+                discord_modules: discordModules,
+                discord_templates: {
+                  registration_open: discordTemplates.registration_open.trim() || null,
+                  team_registered: discordTemplates.team_registered.trim() || null,
+                  checkin: discordTemplates.checkin.trim() || null,
+                  match_result: discordTemplates.match_result.trim() || null,
+                  tournament_end: discordTemplates.tournament_end.trim() || null,
+                },
+                discord_registration_modal_mode: effectiveModalMode,
+              }
             : {}),
           language: data.language || "fr",
         }),
@@ -438,6 +495,19 @@ export function SettingsClient({
                 </div>
               </div>
             )}
+
+            <DiscordModularSettings
+              tournamentName={tournament.name}
+              tournamentDescription={tournament.description}
+              participationMode={(selectedParticipationMode === "FFA" ? "FFA" : "TEAM") as ParticipationMode}
+              teamSize={parsedTeamSize}
+              modules={discordModules}
+              onModuleChange={handleModuleChange}
+              modalMode={discordModalMode}
+              onModalModeChange={setDiscordModalMode}
+              templates={discordTemplates}
+              onTemplateChange={handleTemplateChange}
+            />
           </>
         )}
 
