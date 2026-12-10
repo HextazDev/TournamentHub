@@ -14,6 +14,7 @@ import {
   compareStandingsExtended,
   computeStandings,
   mergeTournamentDiscordConfig,
+  readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   renderAnnouncementTemplate,
   resolveGroupPoints,
@@ -81,7 +82,7 @@ export class LifecycleService {
   static async launchTournament(tournamentId: string, options: LaunchTournamentInput = {}): Promise<void> {
     const { data: tournament, error } = await supabase
       .from('tournaments')
-      .select('id, status, checkin_mode')
+      .select('id, status, checkin_mode, automation_settings')
       .eq('id', tournamentId)
       .maybeSingle();
     if (error) throw error;
@@ -105,7 +106,8 @@ export class LifecycleService {
       .eq('tournament_id', tournamentId);
     if (teamsError) throw teamsError;
     const teams = (teamRows ?? []) as { id: string; is_checked_in: boolean | null }[];
-    const uncheckedIds = tournament.checkin_mode === 'DISABLED' ? [] : teams.filter((t) => !t.is_checked_in).map((t) => t.id);
+    const automation = readTournamentAutomationSettings(tournament);
+    const uncheckedIds = automation.checkin_mode === 'DISABLED' ? [] : teams.filter((t) => !t.is_checked_in).map((t) => t.id);
 
     if (uncheckedIds.length > 0 && options.uncheckedTeams === undefined) {
       throw new DomainError(409, 'Des équipes inscrites n\'ont pas fait leur check-in.', {

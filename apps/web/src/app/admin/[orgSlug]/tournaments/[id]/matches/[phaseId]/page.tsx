@@ -1,6 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getManagedTournament } from "@/lib/viewer";
+import { readTournamentAutomationSettings } from "@hub/shared";
 import { notFound } from "next/navigation";
 import { PhaseMatchesClient } from "./PhaseMatchesClient";
 
@@ -12,6 +13,7 @@ export default async function PhaseMatchesPage({
   const { orgSlug: guildId, id: tournamentId, phaseId } = await params;
   const tournament = await getManagedTournament(guildId, tournamentId);
   if (!tournament) notFound();
+  const automation = readTournamentAutomationSettings(tournament);
 
   // 1. Fetch phase
   const { data: phase, error: phaseError } = await supabaseAdmin
@@ -66,6 +68,7 @@ export default async function PhaseMatchesPage({
       initialMatches={matches || []}
       phaseTeams={ptData || []}
       dbGroups={groupsData || []}
+      bracketProgression={automation.bracket_progression}
     />
   );
 }

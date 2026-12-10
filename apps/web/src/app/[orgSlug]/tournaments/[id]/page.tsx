@@ -6,7 +6,7 @@ import { formatGameType, formatPlatform, formatTeamCount } from "@/lib/gameType"
 import { WebPlayerActions } from "@/components/WebPlayerActions";
 import { notFound } from "next/navigation";
 import { Calendar, Gamepad2, Monitor, Users } from "lucide-react";
-import { formatRoundName } from "@hub/shared";
+import { formatRoundName, readTournamentAutomationSettings } from "@hub/shared";
 import { t } from "@/i18n";
 import { getServerLocale } from "@/i18n/server";
 
@@ -83,12 +83,13 @@ export default async function PublicTournamentOverview({
     })
     .slice(0, 4);
 
+  const automation = readTournamentAutomationSettings(tournament);
   const now = new Date();
   const checkinStart = tournament.checkin_start_at ? new Date(tournament.checkin_start_at) : null;
   const checkinEnd = tournament.checkin_end_at ? new Date(tournament.checkin_end_at) : null;
   const canCheckinNow =
     tournament.status === "REGISTRATION" &&
-    tournament.checkin_mode !== "DISABLED" &&
+    automation.checkin_mode === "REQUIRED_AUTO" &&
     (!checkinStart || now >= checkinStart) &&
     (!checkinEnd || now <= checkinEnd);
 
@@ -135,6 +136,7 @@ export default async function PublicTournamentOverview({
         isRegistrationOpen={Boolean(tournament.is_registration_open)}
         canCheckinNow={canCheckinNow}
         checkinMode={tournament.checkin_mode ?? "ENABLED"}
+        automationCheckinMode={automation.checkin_mode}
         participationMode={tournament.participation_mode ?? "TEAM"}
         teamSize={tournament.team_size ?? null}
         playerIdType={tournament.player_id_type ?? "NONE"}
@@ -160,9 +162,11 @@ export default async function PublicTournamentOverview({
                     ? "CONTESTED"
                     : captainMatchRaw.status !== "WAITING_VALIDATION"
                       ? "TO_REPORT"
-                      : captainMatchRaw.reported_by_team_id === captainTeamRow?.id
-                        ? "WAITING_OPPONENT"
-                        : "TO_VALIDATE",
+                      : automation.score_validation === "TO_APPROVAL_ONLY"
+                        ? "WAITING_TO_APPROVAL"
+                        : captainMatchRaw.reported_by_team_id === captainTeamRow?.id
+                          ? "WAITING_OPPONENT"
+                          : "TO_VALIDATE",
                 team1_name: String(captainMatchRaw.team1?.name ?? t(locale, "common.tbd")),
                 team2_name: String(captainMatchRaw.team2?.name ?? t(locale, "common.tbd")),
                 team1_score: Number(captainMatchRaw.team1_score ?? 0),

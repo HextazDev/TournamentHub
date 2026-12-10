@@ -1,5 +1,12 @@
 // Règles d'accès et de guidage pures (sans I/O) : partagées par les pages serveur et testées unitairement.
-import { canPerform, type GuildAccess, type GuildDirectoryReason, type OrganizationAccess } from "@hub/shared";
+import {
+  canPerform,
+  readTournamentAutomationSettings,
+  type GuildAccess,
+  type GuildDirectoryReason,
+  type OrganizationAccess,
+  type TournamentAutomationSettings,
+} from "@hub/shared";
 
 const ADMINISTRATOR = BigInt(0x8);
 const MANAGE_GUILD = BigInt(0x20);
@@ -115,6 +122,7 @@ export interface NextStepTournament {
   checkin_end_at: string | null;
   discord_registration_channel_id: string | null;
   checkin_mode?: "ENABLED" | "DISABLED" | null;
+  automation_settings?: TournamentAutomationSettings | null;
 }
 
 export type TournamentNextStep =
@@ -140,8 +148,9 @@ export function tournamentNextStep(
   }
   if (ctx.phasesCount === 0) return "structure";
   if (!t.is_registration_open) return "openRegistrations";
-  // CHK-05 (#15) : si le check-in est désactivé, on saute l'étape des dates de check-in
-  if (t.checkin_mode !== "DISABLED" && (!t.checkin_start_at || !t.checkin_end_at)) return "checkinDates";
+  // CHK-05 / AUTO-02 (#15, #21) : seul REQUIRED_AUTO nécessite des dates de check-in automatiques
+  const automation = readTournamentAutomationSettings(t);
+  if (automation.checkin_mode === "REQUIRED_AUTO" && (!t.checkin_start_at || !t.checkin_end_at)) return "checkinDates";
   if (ctx.teamsCount < 2) return "waitParticipants";
   return "placementAndLaunch";
 }

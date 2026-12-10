@@ -7,6 +7,7 @@ import { Square, Clock, ShieldAlert, Calendar } from "lucide-react";
 import { useToast } from "@/context/ToastContext";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { useTranslation } from "@/i18n/LanguageContext";
+import { readTournamentAutomationSettings } from "@hub/shared";
 import { getErrorMessage, readApiError } from "@/utils/errors";
 
 interface Props {
@@ -29,13 +30,16 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
     return () => clearInterval(timer);
   }, []);
 
-  const isCheckinDisabled = tournament.checkin_mode === "DISABLED";
+  const automation = readTournamentAutomationSettings(tournament);
+  const isCheckinDisabled = automation.checkin_mode === "DISABLED";
+  const isCheckinManual = automation.checkin_mode === "REQUIRED_MANUAL";
+  const isAutoCheckin = automation.checkin_mode === "REQUIRED_AUTO";
 
   const checkinStart = tournament.checkin_start_at ? new Date(tournament.checkin_start_at) : null;
   const checkinEnd = tournament.checkin_end_at ? new Date(tournament.checkin_end_at) : null;
   
   const isCheckinRunning =
-    !isCheckinDisabled &&
+    isAutoCheckin &&
     tournament.status === "REGISTRATION" &&
     checkinStart &&
     checkinEnd &&
@@ -43,9 +47,9 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
     now < checkinEnd;
 
   const isCheckinClosed =
-    !isCheckinDisabled && checkinEnd && now >= checkinEnd;
+    isAutoCheckin && checkinEnd && now >= checkinEnd;
 
-  const isDraft = !isCheckinDisabled && tournament.status === "DRAFT";
+  const isDraft = isAutoCheckin && tournament.status === "DRAFT";
 
   const handleStopCheckin = async () => {
     setLoadingStop(true);
@@ -87,6 +91,8 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
             className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
               isCheckinDisabled
                 ? "bg-purple-500/20 text-purple-400 border border-purple-500/30"
+                : isCheckinManual
+                ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
                 : isCheckinRunning
                 ? "bg-green-500/20 text-green-400 border border-green-500/30"
                 : isCheckinClosed
@@ -98,6 +104,8 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
           >
             {isCheckinDisabled
               ? t("adminCheckin.disabledStatus")
+              : isCheckinManual
+              ? t("adminCheckin.manualStatus")
               : isCheckinRunning
               ? t("adminCheckin.runningStatus")
               : isCheckinClosed
@@ -116,6 +124,17 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
           <div className="text-xs space-y-1">
             <p className="font-semibold text-purple-400">{t("adminCheckin.disabledNoticeTitle")}</p>
             <p className="text-slate-300">{t("adminCheckin.disabledNoticeText")}</p>
+          </div>
+        </div>
+      )}
+
+      {/* 0b. STATE: REQUIRED_MANUAL */}
+      {isCheckinManual && (
+        <div className="bg-amber-950/20 border border-amber-900/40 rounded-xl p-5 flex items-center gap-3 text-slate-300">
+          <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0" />
+          <div className="text-xs space-y-1">
+            <p className="font-semibold text-amber-300">{t("adminCheckin.manualNoticeTitle")}</p>
+            <p className="text-slate-300">{t("adminCheckin.manualNoticeText")}</p>
           </div>
         </div>
       )}
@@ -157,7 +176,7 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
       )}
 
       {/* 3. STATE: PLANNED NOT STARTED */}
-      {!isCheckinRunning && !isCheckinClosed && !isDraft && checkinStart && checkinEnd && (
+      {isAutoCheckin && !isCheckinRunning && !isCheckinClosed && !isDraft && checkinStart && checkinEnd && (
         <div className="bg-blue-950/20 border border-blue-900/40 rounded-xl p-5 flex items-center gap-3 text-slate-300">
           <Calendar className="w-5 h-5 text-blue-400" />
           <div className="text-xs space-y-1">

@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { ExternalLink, Users, Settings2, GitMerge } from "lucide-react";
 import Link from "next/link";
-import { readTournamentDiscordConfig } from "@hub/shared";
+import { readTournamentAutomationSettings, readTournamentDiscordConfig } from "@hub/shared";
 import { t } from "@/i18n";
 import { getServerLocale } from "@/i18n/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -40,6 +40,7 @@ export default async function TournamentDashboard({ params }: { params: Promise<
 
   const discordEnabled = profile?.discord_enabled !== false;
   const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+  const automation = readTournamentAutomationSettings(tournament);
 
   const nextStep = tournamentNextStep(
     {
@@ -49,6 +50,7 @@ export default async function TournamentDashboard({ params }: { params: Promise<
       checkin_end_at: tournament.checkin_end_at ?? null,
       discord_registration_channel_id: discordCfg.registration_channel_id,
       checkin_mode: (tournament as { checkin_mode?: "ENABLED" | "DISABLED" | null }).checkin_mode ?? "ENABLED",
+      automation_settings: automation,
     },
     {
       phasesCount: phases?.length ?? 0,
@@ -65,7 +67,12 @@ export default async function TournamentDashboard({ params }: { params: Promise<
   const now = new Date();
   const startDate = tournament.start_at ? new Date(tournament.start_at) : (tournament.start_date ? new Date(tournament.start_date) : null);
   const checkinStart = tournament.checkin_start_at ? new Date(tournament.checkin_start_at) : null;
-  const hasStartedOrCheckin = !!((checkinStart && now >= checkinStart) || (startDate && now >= startDate) || tournament.status === 'ACTIVE' || tournament.status === 'COMPLETED' || tournament.status === 'ARCHIVED');
+  const isTournamentActiveOrEnded =
+    tournament.status === 'ACTIVE' || tournament.status === 'COMPLETED' || tournament.status === 'ARCHIVED';
+  const hasStartedOrCheckin =
+    isTournamentActiveOrEnded ||
+    (automation.registration_mode !== "MANUAL" &&
+      Boolean((checkinStart && now >= checkinStart) || (startDate && now >= startDate)));
 
   return (
     <div className="p-6 md:p-8 space-y-6 min-h-full bg-slate-950 text-slate-200">
@@ -126,6 +133,7 @@ export default async function TournamentDashboard({ params }: { params: Promise<
               isRegistrationOpen={!!tournament.is_registration_open}
               hasRegistrationChannel={!!discordCfg.registration_channel_id}
               hasStartedOrCheckin={hasStartedOrCheckin}
+              isTournamentActiveOrEnded={isTournamentActiveOrEnded}
               discordEnabled={discordEnabled}
             />
           </div>

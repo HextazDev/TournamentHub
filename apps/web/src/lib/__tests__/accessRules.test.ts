@@ -156,6 +156,23 @@ describe("tournamentNextStep", () => {
     expect(tournamentNextStep(disabled, { ...ctx, teamsCount: 2 })).toBe("placementAndLaunch");
   });
 
+  it("AUTO-02: si automation_settings.checkin_mode === 'REQUIRED_MANUAL', saute l'étape checkinDates", () => {
+    const ctx = { phasesCount: 1, teamsCount: 0, serverSetupComplete: true };
+    const manual = {
+      ...base,
+      is_registration_open: true,
+      checkin_mode: "ENABLED" as const,
+      automation_settings: {
+        registration_mode: "MANUAL" as const,
+        checkin_mode: "REQUIRED_MANUAL" as const,
+        score_validation: "TO_APPROVAL_ONLY" as const,
+        bracket_progression: "MANUAL" as const,
+      },
+    };
+    expect(tournamentNextStep(manual, ctx)).toBe("waitParticipants");
+    expect(tournamentNextStep(manual, { ...ctx, teamsCount: 2 })).toBe("placementAndLaunch");
+  });
+
   it("INT-02: si discordEnabled === false, saute serverSetup et registrationChannel pour un tournoi Web autonome", () => {
     const webTournament = { ...base, discord_registration_channel_id: null };
     const ctx = { phasesCount: 0, teamsCount: 0, serverSetupComplete: false, discordEnabled: false };

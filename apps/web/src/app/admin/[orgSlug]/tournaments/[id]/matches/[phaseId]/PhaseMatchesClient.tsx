@@ -5,18 +5,28 @@ import { botApiFetch } from '@/utils/api';
 import { formatRoundName } from "@hub/shared";
 
 import { useRouter } from "next/navigation";
-import { Search, Trophy, Check, X, CalendarDays, Loader2, ArrowLeft, Users, AlertCircle } from "lucide-react";
+import { Search, Trophy, Check, X, CalendarDays, Loader2, ArrowLeft, Users, AlertCircle, FastForward } from "lucide-react";
 import { LeaderboardTable } from "@/components/LeaderboardTable";
 import { useSupabaseSubscription } from "@/hooks/useSupabaseSubscription";
 import { useToast } from "@/context/ToastContext";
 import { useTranslation } from "@/i18n/LanguageContext";
+import { getErrorMessage, readApiError } from "@/utils/errors";
 
-export function PhaseMatchesClient({ tournamentId, guildId, phase, initialMatches, phaseTeams, dbGroups }: any) {
+export function PhaseMatchesClient({
+  tournamentId,
+  guildId,
+  phase,
+  initialMatches,
+  phaseTeams,
+  dbGroups,
+  bracketProgression = "AUTO",
+}: any) {
   const router = useRouter();
   const { toast } = useToast();
   const { t } = useTranslation();
   const [selectedMatch, setSelectedMatch] = useState<any>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isAdvancing, setIsAdvancing] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
 
   useSupabaseSubscription({
@@ -81,6 +91,37 @@ export function PhaseMatchesClient({ tournamentId, guildId, phase, initialMatche
     }
   };
 
+  const handleManualAdvance = async () => {
+    setIsAdvancing(true);
+    try {
+      const res = await botApiFetch(`/api/phases/${phase.id}/advance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ guildId }),
+      });
+      if (!res.ok) {
+        throw new Error((await readApiError(res)) ?? t("adminMatches.advanceError"));
+      }
+      const data = (await res.json()) as {
+        advancedCount?: number;
+        nextRoundGenerated?: boolean;
+        nextRound?: number;
+      };
+      if (data.nextRoundGenerated && typeof data.nextRound === "number") {
+        toast.success(t("adminMatches.advanceSwissSuccess", { round: data.nextRound }));
+      } else if ((data.advancedCount ?? 0) > 0) {
+        toast.success(t("adminMatches.advanceSuccess", { count: data.advancedCount ?? 0 }));
+      } else {
+        toast.info(t("adminMatches.advanceNonePending"));
+      }
+      router.refresh();
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err) ?? t("adminMatches.advanceError"));
+    } finally {
+      setIsAdvancing(false);
+    }
+  };
+
   // --- RENDERING HELPERS ---
   const getBadgeClass = (res: string, target: string) => {
     if (res !== target) return "bg-slate-800 text-slate-500 border border-slate-700";
@@ -110,6 +151,7 @@ export function PhaseMatchesClient({ tournamentId, guildId, phase, initialMatche
 
   const getMatchStatusText = (match: any) => {
     if (match.status === "COMPLETED" || match.status === "FF") return t("tournaments.statusCompleted");
+    if (match.status === "WAITING_VALIDATION") return t("adminMatches.waitingValidationStatus");
     if (match.team1_id && match.team2_id) return t("tournaments.statusActive");
     return t("adminParticipants.pending");
   };
@@ -487,6 +529,22 @@ export function PhaseMatchesClient({ tournamentId, guildId, phase, initialMatche
               {t("adminMatches.phaseCompletedBanner", { completed: completedMatches, total: totalMatches })}
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Manual bracket / Swiss advancement bar (AUTO-05 / #21) */}
+      {bracketProgression === "MANUAL" && !isGroups && !isPhaseFinished && totalMatches > 0 && (
+        <div className="bg-amber-500/10 border-b border-amber-500/25 px-6 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <p className="text-sm text-amber-200 font-medium">{t("adminMatches.manualAdvanceBanner")}</p>
+          <button
+            type="button"
+            onClick={handleManualAdvance}
+            disabled={isAdvancing}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-sm font-bold transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {isAdvancing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FastForward className="w-4 h-4" />}
+            {isAdvancing ? t("adminMatches.advancing") : t("adminMatches.manualAdvanceButton")}
+          </button>
         </div>
       )}
 

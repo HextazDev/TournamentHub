@@ -14,6 +14,7 @@ import { resolveActiveDiscordGuild } from "../utils/tenant";
 import { assertChannelInGuild } from "../utils/discordChannel";
 import { IntegrationBus } from "./IntegrationBus";
 import {
+  readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   renderAnnouncementTemplate,
   sanitizeDiscordMentions,
@@ -29,7 +30,12 @@ import {
 import { truncateDiscordText } from "../utils/discordText";
 
 export type SchedulableTournament = Pick<Tournament, "id"> &
-  Partial<Pick<Tournament, "checkin_mode" | "checkin_start_at" | "checkin_end_at" | "organization_id" | "status">>;
+  Partial<
+    Pick<
+      Tournament,
+      "checkin_mode" | "automation_settings" | "checkin_start_at" | "checkin_end_at" | "organization_id" | "status"
+    >
+  >;
 
 export class SchedulerService {
   private static activeJobs: Map<string, schedule.Job> = new Map();
@@ -54,7 +60,7 @@ export class SchedulerService {
       logger.info(`[Scheduler] Found ${tournaments.length} active tournaments to schedule.`);
       for (const t of tournaments) {
         if (t.checkin_start_at && t.checkin_end_at) {
-          this.scheduleTournament(t);
+          await this.scheduleTournament(t);
         }
       }
     }
@@ -63,8 +69,10 @@ export class SchedulerService {
   public static async scheduleTournament(tournament: SchedulableTournament) {
     this.cancelTournamentJobs(tournament.id);
 
-    // CHK-05 (#15) : si checkin_mode === "DISABLED", aucun job de check-in et toutes les équipes sont prêtes
-    if (tournament.checkin_mode === "DISABLED") {
+    const automation = readTournamentAutomationSettings(tournament);
+
+    // CHK-05 / AUTO-02 (#15, #21) : si checkin_mode === "DISABLED", aucun job de check-in et toutes les équipes sont prêtes
+    if (automation.checkin_mode === "DISABLED") {
       const { error } = await supabase
         .from("teams")
         .update({ is_checked_in: true })
@@ -76,6 +84,12 @@ export class SchedulerService {
       } else {
         logger.info(`[Scheduler] Tournament ${tournament.id} has checkin DISABLED, all registered teams marked checked in.`);
       }
+      return;
+    }
+
+    // AUTO-02 (#21) : en mode REQUIRED_MANUAL, le check-in est entièrement piloté par le TO (aucun cron ni auto-validation).
+    if (automation.checkin_mode === "REQUIRED_MANUAL") {
+      logger.info(`[Scheduler] Tournament ${tournament.id} has checkin REQUIRED_MANUAL, skipping automated check-in jobs.`);
       return;
     }
 
@@ -128,7 +142,7 @@ export class SchedulerService {
     // --- Close Check-in ---
     if (now < endAt) {
       const closeJob = schedule.scheduleJob(endAt, async () => {
-        await this.handleCloseCheckin(tournament.id);
+        await this.handleCloseCheckin(tournament.id, { purgeAbsent: true });
       });
       this.activeJobs.set(`${tournament.id}_close`, closeJob);
     }
@@ -419,13 +433,13 @@ export class SchedulerService {
     }
   }
 
-  public static async handleCloseCheckin(tournamentId: string) {
+  public static async handleCloseCheckin(tournamentId: string, options: { purgeAbsent?: boolean } = {}) {
     try {
       logger.info(`[Scheduler] Closing checkin for tournament ${tournamentId}`);
 
       const { data: latestTournament } = await supabase
         .from("tournaments")
-        .select("organization_id")
+        .select("organization_id, status, checkin_mode, automation_settings")
         .eq("id", tournamentId)
         .single();
 
@@ -436,9 +450,66 @@ export class SchedulerService {
         tournamentId,
         ...(this.client ? { discordClient: this.client } : {}),
       });
+
+      const automation = readTournamentAutomationSettings(latestTournament);
+      const shouldPurgeAbsent =
+        options.purgeAbsent === true &&
+        latestTournament.status === "REGISTRATION" &&
+        automation.checkin_mode === "REQUIRED_AUTO";
+
+      if (shouldPurgeAbsent) {
+        await this.purgeAbsentTeams(tournamentId);
+      }
     } catch (e) {
       logger.error("[Scheduler] Failed closing checkin:", e);
     }
+  }
+
+  /**
+   * AUTO-02 (#21) : En mode `REQUIRED_AUTO`, purge les équipes n'ayant pas fait leur check-in à la clôture planifiée.
+   * Garde LCH-04 : les équipes déjà placées dans `phase_teams` sont épargnées pour ne jamais corrompre un arbre existant.
+   */
+  private static async purgeAbsentTeams(tournamentId: string): Promise<void> {
+    const { data: absentTeams, error: fetchErr } = await supabase
+      .from("teams")
+      .select("id")
+      .eq("tournament_id", tournamentId)
+      .eq("is_checked_in", false);
+
+    if (fetchErr) {
+      logger.error(`[Scheduler] Failed reading absent teams for tournament ${tournamentId}:`, fetchErr);
+      return;
+    }
+
+    const absentIds = ((absentTeams ?? []) as { id: string }[]).map((t) => t.id);
+    if (absentIds.length === 0) return;
+
+    const { data: placedRows, error: placedErr } = await supabase
+      .from("phase_teams")
+      .select("team_id")
+      .in("team_id", absentIds);
+
+    if (placedErr) {
+      logger.error(`[Scheduler] Failed checking phase_teams before absent purge for tournament ${tournamentId}:`, placedErr);
+      return;
+    }
+
+    const placedSet = new Set(((placedRows ?? []) as { team_id: string }[]).map((r) => r.team_id));
+    const purgeIds = absentIds.filter((id) => !placedSet.has(id));
+
+    if (placedSet.size > 0) {
+      logger.warn(
+        `[Scheduler] Skipped purging ${placedSet.size} absent team(s) already placed in phase_teams for tournament ${tournamentId}.`,
+      );
+    }
+    if (purgeIds.length === 0) return;
+
+    const { error: deleteErr } = await supabase.from("teams").delete().in("id", purgeIds);
+    if (deleteErr) {
+      logger.error(`[Scheduler] Failed purging absent teams for tournament ${tournamentId}:`, deleteErr);
+      return;
+    }
+    logger.info(`[Scheduler] Purged ${purgeIds.length} absent team(s) after check-in closure for tournament ${tournamentId}.`);
   }
 
   /** Effet Discord de la fermeture du check-in, appelé par DiscordIntegrationPlugin.onCheckinClosed (CHK-01). */

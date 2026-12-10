@@ -20,6 +20,7 @@ import {
   mergeTournamentDiscordConfig,
   parseDiscordMultilineRoster,
   parseDiscordPlayerInput,
+  readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   renderAnnouncementTemplate,
   resolveEffectiveDiscordModalMode,
@@ -59,10 +60,12 @@ interface RegistrationTournamentRow {
   name?: string | null;
   description?: string | null;
   status?: string | null;
+  is_registration_open?: boolean | null;
   start_at?: string | null;
   start_date?: string | null;
   checkin_start_at?: string | null;
   checkin_mode?: string | null;
+  automation_settings?: unknown;
   participation_mode?: "TEAM" | "FFA" | null;
   team_size?: number | null;
   player_id_type?: unknown;
@@ -80,10 +83,12 @@ function toRegistrationTournamentRow(raw: unknown): RegistrationTournamentRow {
     name: str("name"),
     description: str("description"),
     status: str("status"),
+    is_registration_open: typeof rec.is_registration_open === "boolean" ? rec.is_registration_open : null,
     start_at: str("start_at"),
     start_date: str("start_date"),
     checkin_start_at: str("checkin_start_at"),
     checkin_mode: str("checkin_mode"),
+    automation_settings: rec.automation_settings,
     participation_mode: rec.participation_mode === "FFA" ? "FFA" : rec.participation_mode === "TEAM" ? "TEAM" : null,
     team_size: typeof rec.team_size === "number" ? rec.team_size : null,
     player_id_type: rec.player_id_type,
@@ -238,17 +243,27 @@ async function isTournamentAuthorizedForGuild(
   return Boolean(org && org.discordEnabled && org.id === tournamentOrgId);
 }
 
-function isRegistrationClosed(tournament: Pick<RegistrationTournamentRow, "status" | "start_at" | "start_date" | "checkin_start_at">): boolean {
+function isRegistrationClosed(
+  tournament: Pick<
+    RegistrationTournamentRow,
+    "status" | "is_registration_open" | "start_at" | "start_date" | "checkin_start_at" | "checkin_mode" | "automation_settings"
+  >,
+): boolean {
+  if (
+    tournament.status === 'ACTIVE' ||
+    tournament.status === 'COMPLETED' ||
+    tournament.status === 'ARCHIVED'
+  ) {
+    return true;
+  }
+  const automation = readTournamentAutomationSettings(tournament);
+  if (automation.registration_mode === "MANUAL") {
+    return tournament.is_registration_open === false;
+  }
   const now = new Date();
   const startDate = tournament.start_at ? new Date(tournament.start_at) : (tournament.start_date ? new Date(tournament.start_date) : null);
   const checkinStart = tournament.checkin_start_at ? new Date(tournament.checkin_start_at) : null;
-  return Boolean(
-    (checkinStart && now >= checkinStart) ||
-      (startDate && now >= startDate) ||
-      tournament.status === 'ACTIVE' ||
-      tournament.status === 'COMPLETED' ||
-      tournament.status === 'ARCHIVED',
-  );
+  return Boolean((checkinStart && now >= checkinStart) || (startDate && now >= startDate));
 }
 
 export class RegistrationService {
@@ -323,7 +338,7 @@ export class RegistrationService {
   ): Promise<void> {
     const [{ data: tournament, error: tErr }, { data: team, error: teamErr }, { data: members, error: memErr }] =
       await Promise.all([
-        supabase.from("tournaments").select("id, name, checkin_mode, discord_config").eq("id", tournamentId).maybeSingle(),
+        supabase.from("tournaments").select("id, name, checkin_mode, automation_settings, discord_config").eq("id", tournamentId).maybeSingle(),
         supabase.from("teams").select("id, tournament_id, name, captain_discord_id, is_checked_in").eq("id", teamId).maybeSingle(),
         supabase.from("team_members").select("ingame_name, is_captain").eq("team_id", teamId),
       ]);
@@ -367,7 +382,7 @@ export class RegistrationService {
     }
 
     if (
-      tournament.checkin_mode === "DISABLED" &&
+      readTournamentAutomationSettings(tournament).checkin_mode === "DISABLED" &&
       typeof team.captain_discord_id === "string" &&
       !isSyntheticDiscordId(team.captain_discord_id)
     ) {
@@ -437,7 +452,7 @@ export class RegistrationService {
 
     const { data: tournament, error } = await supabase
       .from('tournaments')
-      .select('id, organization_id, status, start_at, start_date, checkin_start_at, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
+      .select('id, organization_id, status, is_registration_open, start_at, start_date, checkin_start_at, checkin_mode, automation_settings, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
       .eq('id', tournamentId)
       .single();
 
@@ -566,7 +581,7 @@ export class RegistrationService {
 
     const { data: tournament, error } = await supabase
       .from('tournaments')
-      .select('id, organization_id, status, start_at, start_date, checkin_start_at, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
+      .select('id, organization_id, status, is_registration_open, start_at, start_date, checkin_start_at, checkin_mode, automation_settings, participation_mode, team_size, player_id_type, player_id_label, player_id_required, discord_config')
       .eq('id', tournamentId)
       .single();
 
@@ -873,7 +888,7 @@ export class RegistrationService {
 
       const { data: tournament } = await supabase.from('tournaments').select('*').eq('id', tournamentId).single();
       const discordCfg = readTournamentDiscordConfig(tournament?.discord_config);
-      const isCheckedIn = tournament?.checkin_mode === 'DISABLED';
+      const isCheckedIn = tournament ? readTournamentAutomationSettings(tournament).checkin_mode === 'DISABLED' : false;
 
       const { data: team, error: teamErr } = await supabase
         .from('teams')

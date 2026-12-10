@@ -6,7 +6,7 @@ import { LifecycleService } from "./LifecycleService";
 import { IntegrationBus } from "./IntegrationBus";
 import { tBot, getGuildLanguage, getPhaseLanguage, isBotLocale, resolveDiscordFallbackLocale, type BotLocale } from "../i18n";
 import { logger } from "../utils/logger";
-import { isFinishedMatchStatus, isSyntheticDiscordId, readTournamentDiscordConfig, renderAnnouncementTemplate, sanitizeDiscordMentions } from "@hub/shared";
+import { isFinishedMatchStatus, isSyntheticDiscordId, readTournamentAutomationSettings, readTournamentDiscordConfig, renderAnnouncementTemplate, sanitizeDiscordMentions } from "@hub/shared";
 import { resolveActiveDiscordGuild, resolveOrganization, unwrapSingle, type ResolvedOrganization } from "../utils/tenant";
 import { assertChannelInGuild, isChannelInGuild } from "../utils/discordChannel";
 import { truncateDiscordText } from "../utils/discordText";
@@ -49,6 +49,8 @@ interface ScopedTournamentRow {
   organization_id?: string | null;
   status?: string | null;
   language?: string | null;
+  checkin_mode?: string | null;
+  automation_settings?: unknown;
   discord_config?: unknown;
 }
 
@@ -160,7 +162,7 @@ export class ScoreService {
     const { data, error: matchError } = await supabase
       .from("matches")
       .select(
-        "*, teamA:teams!matches_team1_id_fkey(id, name, captain_discord_id), teamB:teams!matches_team2_id_fkey(id, name, captain_discord_id), phases!inner(id, name, tournament_id, discord_channel_id, tournaments!inner(id, name, organization_id, status, language, discord_config))",
+        "*, teamA:teams!matches_team1_id_fkey(id, name, captain_discord_id), teamB:teams!matches_team2_id_fkey(id, name, captain_discord_id), phases!inner(id, name, tournament_id, discord_channel_id, tournaments!inner(id, name, organization_id, status, language, checkin_mode, automation_settings, discord_config))",
       )
       .eq("id", matchId)
       .single();
@@ -284,6 +286,19 @@ export class ScoreService {
 
       const score1 = typeof match.team1_score === "number" ? match.team1_score : 0;
       const score2 = typeof match.team2_score === "number" ? match.team2_score : 0;
+      const automation = readTournamentAutomationSettings(resolved.tournament);
+
+      if (automation.score_validation === "TO_APPROVAL_ONLY") {
+        return interaction.reply({
+          content: tBot(lang, "score.waitingToApproval", {
+            team1: team1Name,
+            score1,
+            team2: team2Name,
+            score2,
+          }),
+          ephemeral: true,
+        });
+      }
 
       if (match.reported_by_team_id === myTeamId) {
         return interaction.reply({
@@ -428,10 +443,11 @@ export class ScoreService {
       return interaction.editReply({ content: tBot(lang, "score.notPending") });
     }
 
-    // 3. Avertir l'autre capitaine
+    // 3. Avertir l'autre capitaine ou les TO selon le mode de validation configuré (AUTO-03 / #21)
     const unknownTeam = tBot(lang, "score.unknownTeam");
     const reporterName = myTeam.name || unknownTeam;
     const oppName = oppTeam.name || unknownTeam;
+    const automation = readTournamentAutomationSettings(resolved.tournament);
     const { embed, row } = this.buildValidationPrompt(lang, {
       matchId,
       opponentTeamId,
@@ -443,11 +459,25 @@ export class ScoreService {
     });
 
     if (interaction.channel && "send" in interaction.channel) {
-      await interaction.channel.send({
-        content: tBot(lang, "score.notifyOpponent", { captainId: oppTeam.captain_discord_id ?? "" }),
-        embeds: [embed],
-        components: [row],
-      });
+      if (automation.score_validation === "TO_APPROVAL_ONLY") {
+        const tournamentDiscordCfg = readTournamentDiscordConfig(resolved.tournament.discord_config);
+        const toRoleId =
+          tournamentDiscordCfg.to_role_id ??
+          (typeof resolved.org.discordConfig?.to_role_id === "string" ? resolved.org.discordConfig.to_role_id : null);
+        const toPing = toRoleId ? `<@&${toRoleId}>` : tBot(lang, "score.toFallback");
+        embed.setFooter({ text: tBot(lang, "score.waitingToApprovalFooter") });
+        await interaction.channel.send({
+          content: tBot(lang, "score.notifyToApproval", { toPing, myTeam: sanitizeDiscordMentions(reporterName) }),
+          embeds: [embed],
+          allowedMentions: toRoleId ? { parse: [], roles: [toRoleId] } : NO_DISCORD_MENTIONS,
+        });
+      } else {
+        await interaction.channel.send({
+          content: tBot(lang, "score.notifyOpponent", { captainId: oppTeam.captain_discord_id ?? "" }),
+          embeds: [embed],
+          components: [row],
+        });
+      }
       await interaction.deleteReply();
     } else {
       await interaction.editReply({ content: tBot(lang, "score.cannotNotifyHere") });
@@ -477,6 +507,11 @@ export class ScoreService {
     }
 
     const { org, lang, match, teamA, teamB, phase } = resolved;
+
+    // AUTO-03 (#21) : en mode TO_APPROVAL_ONLY, aucun bouton capitaine (même ancien) ne peut valider/clore le match.
+    if (readTournamentAutomationSettings(resolved.tournament).score_validation === "TO_APPROVAL_ONLY") {
+      return interaction.followUp({ content: tBot(lang, "score.toApprovalOnly"), ephemeral: true });
+    }
 
     // 1. Vérifier que l'équipe ciblée par le bouton participe bien à CE match et appartient au cliqueur (AUD-SEC-01).
     const isTeam1Button = expectedCaptainTeamId === match.team1_id;
@@ -888,7 +923,7 @@ export class ScoreService {
     winnerId: string | null,
     loserId: string | null,
     discordClient?: any,
-    options: { expectedGuildId?: string | null } = {},
+    options: { expectedGuildId?: string | null; manualAdvance?: boolean } = {},
   ) {
     const client = discordClient || channel?.client;
     let phase: ProgressPhaseRow | null = null;
@@ -902,19 +937,33 @@ export class ScoreService {
       phase = (phaseData as ProgressPhaseRow | null) ?? null;
     }
 
+    let tournamentLoaded = false;
+    let cachedTournament: { organization_id?: string | null; checkin_mode?: string | null; automation_settings?: unknown } | null = null;
+    const getTournamentRow = async () => {
+      if (tournamentLoaded) return cachedTournament;
+      tournamentLoaded = true;
+      if (!phase?.tournament_id) return null;
+      const { data: tournament } = await supabase
+        .from("tournaments")
+        .select("organization_id, checkin_mode, automation_settings")
+        .eq("id", phase.tournament_id)
+        .single();
+      cachedTournament = (tournament as typeof cachedTournament) ?? null;
+      return cachedTournament;
+    };
+
+    const isAutoProgressionAllowed = async (): Promise<boolean> => {
+      if (options.manualAdvance) return true;
+      const tournament = await getTournamentRow();
+      if (!tournament) return true;
+      return readTournamentAutomationSettings(tournament).bracket_progression !== "MANUAL";
+    };
+
     let resolvedGuildId: string | null | undefined = options.expectedGuildId;
     const getExpectedGuildId = async (): Promise<string | null> => {
       if (resolvedGuildId !== undefined) return resolvedGuildId;
-      if (phase?.tournament_id) {
-        const { data: tournament } = await supabase
-          .from("tournaments")
-          .select("organization_id")
-          .eq("id", phase.tournament_id)
-          .single();
-        resolvedGuildId = await resolveActiveDiscordGuild(tournament?.organization_id);
-      } else {
-        resolvedGuildId = null;
-      }
+      const tournament = await getTournamentRow();
+      resolvedGuildId = tournament ? await resolveActiveDiscordGuild(tournament.organization_id) : null;
       return resolvedGuildId;
     };
 
@@ -942,6 +991,11 @@ export class ScoreService {
     if (match.phase_id && phase && phase.format === "SWISS") {
       // Recalculate Swiss standings to make sure they are up-to-date
       await LeaderboardService.calculateSwissStandings(match.phase_id).catch(console.error);
+
+      // AUTO-04 (#21) : en mode bracket_progression = MANUAL, la ronde suivante est déclenchée par un TO (/phases/:id/advance).
+      if (!(await isAutoProgressionAllowed())) {
+        return;
+      }
 
       // SCR-08 : la ronde est close quand tous ses matchs sont terminés (COMPLETED, FF ou BYE).
       const { data: roundMatches } = await supabase
@@ -1092,6 +1146,11 @@ export class ScoreService {
             logger.warn(`[ScoreService] Échec d'annonce de match nul pour ${match.id}:`, err);
           });
       }
+      return;
+    }
+
+    // AUTO-04 (#21) : en mode bracket_progression = MANUAL, l'arbitre valide le passage au tour suivant via /phases/:id/advance.
+    if (!(await isAutoProgressionAllowed())) {
       return;
     }
 

@@ -6,6 +6,7 @@ import {
   getRequiredTeamSize,
   isSyntheticDiscordId,
   MAX_FAKE_TEAMS,
+  readTournamentAutomationSettings,
   resolveTournamentPlayerIdConfig,
   TEAM_NAME_MAX_LENGTH,
   validatePlayerIdentifier,
@@ -310,7 +311,7 @@ playerRouter.post("/tournaments/:tournamentId/register", async (req, res) => {
 
     const teamId = randomUUID();
     const now = new Date().toISOString();
-    const isCheckedIn = tRow.checkin_mode === "DISABLED";
+    const isCheckedIn = readTournamentAutomationSettings(tRow).checkin_mode === "DISABLED";
 
     const newTeam = {
       id: teamId,
@@ -452,7 +453,7 @@ playerRouter.put("/tournaments/:tournamentId/register", async (req, res) => {
     });
     const needsCheckinInvalidation =
       teamRow.is_checked_in === true &&
-      tRow.checkin_mode !== "DISABLED" &&
+      readTournamentAutomationSettings(tRow).checkin_mode !== "DISABLED" &&
       requiredSize !== null &&
       totalMembers < requiredSize;
 
@@ -629,10 +630,11 @@ playerRouter.post("/tournaments/:tournamentId/checkin", async (req, res) => {
     const tRow = tournament as Record<string, unknown> | null;
     if (!tRow) return res.status(404).json({ error: "Tournament not found" });
 
-    // ARC-01: Validation stricte de la fenêtre de check-in (parité Web & Discord)
+    // ARC-01 / AUTO-02: Validation stricte de la fenêtre de check-in (parité Web & Discord)
     const windowCheck = isCheckinWindowOpen({
       status: typeof tRow.status === "string" ? tRow.status : "",
       checkin_mode: tRow.checkin_mode === "ENABLED" || tRow.checkin_mode === "DISABLED" ? tRow.checkin_mode : null,
+      automation_settings: tRow.automation_settings,
       checkin_start_at: typeof tRow.checkin_start_at === "string" ? tRow.checkin_start_at : null,
       checkin_end_at: typeof tRow.checkin_end_at === "string" ? tRow.checkin_end_at : null,
     });
@@ -640,6 +642,12 @@ playerRouter.post("/tournaments/:tournamentId/checkin", async (req, res) => {
     if (!windowCheck.open) {
       if (windowCheck.reason === "DISABLED") {
         return res.status(400).json({ error: "Le check-in est désactivé pour ce tournoi.", code: "CHECKIN_DISABLED" });
+      }
+      if (windowCheck.reason === "MANUAL_ONLY") {
+        return res.status(400).json({
+          error: "Le check-in est contrôlé manuellement par les organisateurs pour ce tournoi.",
+          code: "CHECKIN_MANUAL_ONLY",
+        });
       }
       if (windowCheck.reason === "NOT_STARTED") {
         return res.status(400).json({ error: "La fenêtre de check-in n'est pas encore ouverte.", code: "CHECKIN_NOT_STARTED" });
@@ -742,14 +750,20 @@ playerRouter.post("/matches/:matchId/report-score", async (req, res) => {
     // SEC-02: Contrôle obligatoire que le tournoi est ACTIVE
     const { data: tourney, error: tourneyErr } = await supabase
       .from("tournaments")
-      .select("status, organization_id")
+      .select("status, organization_id, checkin_mode, automation_settings")
       .eq("id", phase.tournament_id)
       .maybeSingle();
     if (tourneyErr) throw tourneyErr;
-    const tObj = tourney as { status?: string; organization_id?: string | null } | null;
+    const tObj = tourney as {
+      status?: string;
+      organization_id?: string | null;
+      checkin_mode?: string | null;
+      automation_settings?: unknown;
+    } | null;
     if (!tObj || tObj.status !== "ACTIVE") {
       return res.status(400).json({ error: "Le tournoi n'est pas actif.", code: "TOURNAMENT_NOT_ACTIVE" });
     }
+    const automation = readTournamentAutomationSettings(tObj);
 
     // SEC-30 : vérifier que l'appelant est capitaine de team1 ou team2, ou staff autorisé (SCORE_MATCH)
     const teamIds = [match.team1_id, match.team2_id].filter((id): id is string => typeof id === "string");
@@ -847,13 +861,24 @@ playerRouter.post("/matches/:matchId/report-score", async (req, res) => {
       }
 
       return res.status(200).json({
-        message: "Score soumis, en attente de validation par le capitaine adverse.",
+        message:
+          automation.score_validation === "TO_APPROVAL_ONLY"
+            ? "Score soumis, en attente de validation par un arbitre / TO."
+            : "Score soumis, en attente de validation par le capitaine adverse.",
         match: updated[0],
       });
     }
 
     // 3. Match déjà en WAITING_VALIDATION
     if (match.status === "WAITING_VALIDATION") {
+      // AUTO-03 (#21) : en mode TO_APPROVAL_ONLY, les capitaines ne peuvent jamais valider directement le match.
+      if (automation.score_validation === "TO_APPROVAL_ONLY") {
+        return res.status(403).json({
+          error: "La validation des scores est réservée aux arbitres / TO pour ce tournoi.",
+          code: "TO_APPROVAL_ONLY",
+        });
+      }
+
       // Interdiction de s'auto-valider son propre score
       if (callerTeam.id === match.reported_by_team_id) {
         return res.status(400).json({

@@ -1,9 +1,10 @@
 import { Router } from "express";
-import { GroupPointsSettingsSchema, PhaseSeedingSchema, isMatchStarted } from "@hub/shared";
+import { GroupPointsSettingsSchema, PhaseSeedingSchema, isFinishedMatchStatus, isMatchStarted } from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import { BracketGeneratorService } from "../services/BracketGeneratorService";
 import { RoundRobinGeneratorService } from "../services/RoundRobinGeneratorService";
 import { LifecycleService } from "../services/LifecycleService";
+import { ScoreService } from "../services/ScoreService";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { getAuthenticatedGuildId, getTournamentScope, verifyPhaseOrganization, verifyTournamentOrganization, resolveOrganization } from "../utils/tenant";
 import { requireTournamentScope, tournamentFrom } from "../middleware/auth";
@@ -264,5 +265,155 @@ phaseRouter.post("/:id/sync", phaseScope, async (req, res) => {
     res.status(200).json({ message: 'Salons Discord générés avec succès' });
   } catch (error: unknown) {
     sendServerError(res, error, "PhaseRouter.sync");
+  }
+});
+
+// AUTO-05 (#21) : Avancement manuel de la phase par un arbitre / TO (bracket_progression = MANUAL ou rattrapage).
+phaseRouter.post("/:id/advance", phaseScope, async (req, res) => {
+  try {
+    const phaseId = req.params.id;
+    const authGuildId = getAuthenticatedGuildId(req);
+    if (!authGuildId || !(await verifyPhaseOrganization(phaseId, authGuildId))) {
+      return res.status(403).json({ error: "Accès refusé : cette phase n'appartient pas à votre serveur." });
+    }
+
+    const { data: phase, error: phaseErr } = await supabase
+      .from("phases")
+      .select("id, tournament_id, format, name, settings, discord_channel_id")
+      .eq("id", phaseId)
+      .maybeSingle();
+    if (phaseErr) throw phaseErr;
+    if (!phase) {
+      return res.status(404).json({ error: "Phase not found" });
+    }
+
+    if (phase.format === "ROUND_ROBIN") {
+      return res.status(400).json({
+        error: "L'avancement manuel n'est pas applicable aux phases de poules.",
+        code: "ADVANCE_NOT_APPLICABLE",
+      });
+    }
+
+    const org = await resolveOrganization(authGuildId);
+    const activeGuildId = org?.discordEnabled ? org.discordGuildId : null;
+    const discordClient = activeGuildId ? req.app.locals.discordClient : undefined;
+
+    const { data: matchRows, error: matchesErr } = await supabase
+      .from("matches")
+      .select(
+        "id, phase_id, round_number, match_number, status, team1_id, team2_id, team1_score, team2_score, next_match_winner_id, next_match_loser_id, discord_channel_id, group_id",
+      )
+      .eq("phase_id", phaseId);
+    if (matchesErr) throw matchesErr;
+
+    interface AdvanceMatchRow {
+      id: string;
+      phase_id: string | null;
+      round_number: number | null;
+      match_number: number | null;
+      status: string;
+      team1_id: string | null;
+      team2_id: string | null;
+      team1_score: number | null;
+      team2_score: number | null;
+      next_match_winner_id: string | null;
+      next_match_loser_id: string | null;
+      discord_channel_id?: string | null;
+      group_id?: string | null;
+    }
+
+    const matches = (matchRows ?? []) as AdvanceMatchRow[];
+    if (matches.length === 0) {
+      return res.status(400).json({ error: "Aucun match n'existe dans cette phase.", code: "NO_MATCHES" });
+    }
+
+    if (phase.format === "SWISS") {
+      const currentRound = Math.max(...matches.map((m) => m.round_number ?? 0));
+      const currentRoundMatches = matches.filter((m) => (m.round_number ?? 0) === currentRound);
+      if (currentRound <= 0 || !currentRoundMatches.every((m) => isFinishedMatchStatus(m.status))) {
+        return res.status(400).json({
+          error: "La ronde suisse en cours n'est pas encore terminée.",
+          code: "ROUND_NOT_FINISHED",
+        });
+      }
+
+      const maxRounds = (phase.settings as { swiss_rounds_count?: number } | null)?.swiss_rounds_count || 3;
+      if (currentRound >= maxRounds) {
+        return res.status(400).json({
+          error: "Toutes les rondes suisses ont déjà été jouées.",
+          code: "SWISS_COMPLETED",
+        });
+      }
+
+      const sampleMatch = currentRoundMatches[0];
+      if (!sampleMatch) {
+        return res.status(400).json({ error: "Aucun match dans la ronde courante.", code: "NO_MATCHES" });
+      }
+
+      await ScoreService.progressTeams(sampleMatch, undefined, null, null, discordClient, {
+        expectedGuildId: activeGuildId,
+        manualAdvance: true,
+      });
+
+      return res.status(200).json({
+        message: "Ronde suisse suivante générée avec succès.",
+        advancedCount: 1,
+        nextRoundGenerated: true,
+        nextRound: currentRound + 1,
+      });
+    }
+
+    // SINGLE_ELIM / DOUBLE_ELIM : avancer de manière idempotente tous les matchs terminés non encore propagés.
+    const matchById = new Map(matches.map((m) => [m.id, { ...m }]));
+    const needsSlot = (targetId: string | null, teamId: string): boolean => {
+      if (!targetId) return false;
+      const target = matchById.get(targetId);
+      if (!target) return false;
+      if (target.team1_id === teamId || target.team2_id === teamId) return false;
+      return !target.team1_id || !target.team2_id;
+    };
+    const trackAssigned = (targetId: string | null, teamId: string) => {
+      if (!targetId) return;
+      const target = matchById.get(targetId);
+      if (!target || target.team1_id === teamId || target.team2_id === teamId) return;
+      if (!target.team1_id) target.team1_id = teamId;
+      else if (!target.team2_id) target.team2_id = teamId;
+    };
+
+    let advancedCount = 0;
+    const sortedMatches = [...matches].sort(
+      (a, b) => (a.round_number ?? 0) - (b.round_number ?? 0) || (a.match_number ?? 0) - (b.match_number ?? 0),
+    );
+
+    for (const match of sortedMatches) {
+      if (match.status !== "COMPLETED" && match.status !== "FF") continue;
+      if (!match.team1_id || !match.team2_id) continue;
+      const s1 = match.team1_score ?? 0;
+      const s2 = match.team2_score ?? 0;
+      if (s1 === s2) continue;
+
+      const winnerId = s1 > s2 ? match.team1_id : match.team2_id;
+      const loserId = s1 > s2 ? match.team2_id : match.team1_id;
+
+      const advanceWinner = needsSlot(match.next_match_winner_id, winnerId);
+      const advanceLoser = needsSlot(match.next_match_loser_id, loserId);
+      if (!advanceWinner && !advanceLoser) continue;
+
+      await ScoreService.progressTeams(match, undefined, winnerId, loserId, discordClient, {
+        expectedGuildId: activeGuildId,
+        manualAdvance: true,
+      });
+      if (advanceWinner) trackAssigned(match.next_match_winner_id, winnerId);
+      if (advanceLoser) trackAssigned(match.next_match_loser_id, loserId);
+      advancedCount += 1;
+    }
+
+    return res.status(200).json({
+      message: "Avancement manuel effectué.",
+      advancedCount,
+      nextRoundGenerated: false,
+    });
+  } catch (error: unknown) {
+    sendServerError(res, error, "PhaseRouter.advance");
   }
 });

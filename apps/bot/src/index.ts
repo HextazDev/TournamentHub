@@ -16,6 +16,7 @@ import {
 } from "./middleware/auth";
 import { invalidateGuildAccess, invalidateMemberAccess } from "./services/MemberAccessService";
 import { resolveOrganization, runWithRequestTenantCache } from "./utils/tenant";
+import { readTournamentAutomationSettings } from "@hub/shared";
 import { supabase } from "./lib/supabase";
 import { verifyTeamRosterForCheckin } from "./services/RosterCheckinService";
 import { tBot, getGuildLanguage } from "./i18n";
@@ -295,7 +296,7 @@ const bootstrap = async () => {
             const { data: currentTournament } = org?.discordEnabled
               ? await supabase
                   .from("tournaments")
-                  .select("id, participation_mode, team_size")
+                  .select("id, participation_mode, team_size, checkin_mode, automation_settings")
                   .eq("organization_id", org.id)
                   .order("created_at", { ascending: false })
                   .limit(1)
@@ -307,6 +308,20 @@ const bootstrap = async () => {
             if (!currentTournament) {
               return interaction.reply({
                 content: tBot(lang, "checkin.noTournament"),
+                ephemeral: true,
+              });
+            }
+
+            const automation = readTournamentAutomationSettings(currentTournament);
+            if (automation.checkin_mode === "DISABLED") {
+              return interaction.reply({
+                content: tBot(lang, "checkin.disabled"),
+                ephemeral: true,
+              });
+            }
+            if (automation.checkin_mode === "REQUIRED_MANUAL") {
+              return interaction.reply({
+                content: tBot(lang, "checkin.manualOnly"),
                 ephemeral: true,
               });
             }
