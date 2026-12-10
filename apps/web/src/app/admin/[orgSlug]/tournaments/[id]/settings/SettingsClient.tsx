@@ -53,6 +53,9 @@ type SettingsFormValues = CompetitiveMetadataFormValues & {
   discord_checkin_channel_id: string;
   discord_captain_role_id: string;
   discord_to_role_id: string;
+  discord_modules: DiscordModulesConfig;
+  discord_templates: DiscordTemplatesFormState;
+  discord_registration_modal_mode: DiscordRegistrationModalMode;
   language: string;
 };
 
@@ -130,25 +133,6 @@ export function SettingsClient({
   }, [guildId, discordGuildId, discordEnabled, tournament.id, t]);
 
   const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
-  const [discordModules, setDiscordModules] = useState<DiscordModulesConfig>(() => ({ ...discordCfg.modules }));
-  const [discordModalMode, setDiscordModalMode] = useState<DiscordRegistrationModalMode>(
-    discordCfg.registration_modal_mode,
-  );
-  const [discordTemplates, setDiscordTemplates] = useState<DiscordTemplatesFormState>(() => ({
-    registration_open: discordCfg.templates.registration_open ?? "",
-    team_registered: discordCfg.templates.team_registered ?? "",
-    checkin: discordCfg.templates.checkin ?? "",
-    match_result: discordCfg.templates.match_result ?? "",
-    tournament_end: discordCfg.templates.tournament_end ?? "",
-  }));
-
-  const handleModuleChange = (key: DiscordModuleKey, checked: boolean) => {
-    setDiscordModules((prev) => ({ ...prev, [key]: checked }));
-  };
-
-  const handleTemplateChange = (key: DiscordTemplateKey, value: string) => {
-    setDiscordTemplates((prev) => ({ ...prev, [key]: value }));
-  };
 
   const settingsSchema = useMemo(
     () =>
@@ -164,16 +148,44 @@ export function SettingsClient({
           discord_checkin_channel_id: z.string(),
           discord_captain_role_id: z.string(),
           discord_to_role_id: z.string(),
+          discord_modules: z.object({
+            announce_registration_open: z.boolean(),
+            announce_team_registered: z.boolean(),
+            announce_checkin: z.boolean(),
+            announce_match_results: z.boolean(),
+            announce_tournament_end: z.boolean(),
+            auto_create_channels: z.boolean(),
+            assign_captain_role: z.boolean(),
+            rename_captain_nickname: z.boolean(),
+          }),
+          discord_templates: z.object({
+            registration_open: z.string(),
+            team_registered: z.string(),
+            checkin: z.string(),
+            match_result: z.string(),
+            tournament_end: z.string(),
+          }),
+          discord_registration_modal_mode: z.enum(["INDIVIDUAL_FIELDS", "MULTILINE_ROSTER"]),
           language: z.string(),
         })
-        .superRefine((data, ctx) => validateCompetitiveMetadata(data, ctx, t)),
-    [t],
+        .superRefine((data, ctx) => {
+          validateCompetitiveMetadata(data, ctx, t);
+          if (discordEnabled && findOversizedTemplateKeys(data.discord_templates).length > 0) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["discord_templates"],
+              message: t("adminSettingsPage.templateTooLongError", { max: DISCORD_TEMPLATE_MAX_LENGTH }),
+            });
+          }
+        }),
+    [discordEnabled, t],
   );
 
   const {
     register,
     handleSubmit,
     control,
+    setValue,
     formState: { errors },
   } = useForm<SettingsFormValues>({
     resolver: zodResolver(settingsSchema),
@@ -188,6 +200,15 @@ export function SettingsClient({
       discord_checkin_channel_id: discordCfg.checkin_channel_id || "",
       discord_captain_role_id: discordCfg.captain_role_id || "",
       discord_to_role_id: discordCfg.to_role_id || "",
+      discord_modules: { ...discordCfg.modules },
+      discord_templates: {
+        registration_open: discordCfg.templates.registration_open ?? "",
+        team_registered: discordCfg.templates.team_registered ?? "",
+        checkin: discordCfg.templates.checkin ?? "",
+        match_result: discordCfg.templates.match_result ?? "",
+        tournament_end: discordCfg.templates.tournament_end ?? "",
+      },
+      discord_registration_modal_mode: discordCfg.registration_modal_mode,
       language: tournament.language || "fr",
     },
   });
@@ -198,6 +219,21 @@ export function SettingsClient({
   const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
   const selectedTeamSizeRaw = useWatch({ control, name: "team_size" });
   const selectedPlayerIdType = useWatch({ control, name: "player_id_type" });
+  const discordModules = useWatch({ control, name: "discord_modules" });
+  const discordModalMode = useWatch({ control, name: "discord_registration_modal_mode" });
+  const discordTemplates = useWatch({ control, name: "discord_templates" });
+
+  const handleModuleChange = (key: DiscordModuleKey, checked: boolean) => {
+    setValue(`discord_modules.${key}`, checked, { shouldDirty: true });
+  };
+
+  const handleTemplateChange = (key: DiscordTemplateKey, value: string) => {
+    setValue(`discord_templates.${key}`, value, { shouldDirty: true, shouldValidate: true });
+  };
+
+  const handleModalModeChange = (mode: DiscordRegistrationModalMode) => {
+    setValue("discord_registration_modal_mode", mode, { shouldDirty: true });
+  };
 
   const parsedTeamSize =
     selectedParticipationMode === "FFA" || !selectedTeamSizeRaw?.trim()
@@ -208,20 +244,11 @@ export function SettingsClient({
 
   const onSubmit = async (data: SettingsFormValues) => {
     setMessage(null);
-
-    if (discordEnabled && findOversizedTemplateKeys(discordTemplates).length > 0) {
-      setMessage({
-        type: 'error',
-        text: t("adminSettingsPage.templateTooLongError", { max: DISCORD_TEMPLATE_MAX_LENGTH }),
-      });
-      return;
-    }
-
     setIsSaving(true);
 
     try {
       const competitivePayload = toCompetitiveMetadataPayload(data);
-      const effectiveModalMode = resolveEffectiveDiscordModalMode(discordModalMode, {
+      const effectiveModalMode = resolveEffectiveDiscordModalMode(data.discord_registration_modal_mode, {
         participation_mode: competitivePayload.participation_mode,
         team_size: competitivePayload.team_size,
       });
@@ -245,13 +272,13 @@ export function SettingsClient({
             : {}),
           ...(discordEnabled
             ? {
-                discord_modules: discordModules,
+                discord_modules: data.discord_modules,
                 discord_templates: {
-                  registration_open: discordTemplates.registration_open.trim() || null,
-                  team_registered: discordTemplates.team_registered.trim() || null,
-                  checkin: discordTemplates.checkin.trim() || null,
-                  match_result: discordTemplates.match_result.trim() || null,
-                  tournament_end: discordTemplates.tournament_end.trim() || null,
+                  registration_open: data.discord_templates.registration_open.trim() || null,
+                  team_registered: data.discord_templates.team_registered.trim() || null,
+                  checkin: data.discord_templates.checkin.trim() || null,
+                  match_result: data.discord_templates.match_result.trim() || null,
+                  tournament_end: data.discord_templates.tournament_end.trim() || null,
                 },
                 discord_registration_modal_mode: effectiveModalMode,
               }
@@ -514,10 +541,13 @@ export function SettingsClient({
               modules={discordModules}
               onModuleChange={handleModuleChange}
               modalMode={discordModalMode}
-              onModalModeChange={setDiscordModalMode}
+              onModalModeChange={handleModalModeChange}
               templates={discordTemplates}
               onTemplateChange={handleTemplateChange}
             />
+            {typeof errors.discord_templates?.message === "string" && (
+              <p className="text-xs text-red-400 mt-2">{errors.discord_templates.message}</p>
+            )}
           </>
         )}
 

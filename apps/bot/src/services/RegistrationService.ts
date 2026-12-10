@@ -71,6 +71,28 @@ interface RegistrationTournamentRow {
   discord_config?: unknown;
 }
 
+function toRegistrationTournamentRow(raw: unknown): RegistrationTournamentRow {
+  const rec = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const str = (key: string): string | null => (typeof rec[key] === "string" ? rec[key] : null);
+  return {
+    id: typeof rec.id === "string" ? rec.id : "",
+    organization_id: str("organization_id"),
+    name: str("name"),
+    description: str("description"),
+    status: str("status"),
+    start_at: str("start_at"),
+    start_date: str("start_date"),
+    checkin_start_at: str("checkin_start_at"),
+    checkin_mode: str("checkin_mode"),
+    participation_mode: rec.participation_mode === "FFA" ? "FFA" : rec.participation_mode === "TEAM" ? "TEAM" : null,
+    team_size: typeof rec.team_size === "number" ? rec.team_size : null,
+    player_id_type: rec.player_id_type,
+    player_id_label: rec.player_id_label,
+    player_id_required: rec.player_id_required,
+    discord_config: rec.discord_config,
+  };
+}
+
 const registrationCache = new Map<string, CachedRegistration>();
 
 function setCacheWithTTL(key: string, data: Omit<CachedRegistration, 'timer'>) {
@@ -256,7 +278,7 @@ export class RegistrationService {
 
       const lang = await getGuildLanguage(guildId, tournament.id);
       const url = await resolveTournamentPublicUrl(tournament.organization_id, tournament.id);
-      const embed = buildRegistrationEmbed(lang, tournament as RegistrationTournamentRow, url);
+      const embed = buildRegistrationEmbed(lang, toRegistrationTournamentRow(tournament), url);
       const isFfa = tournament.participation_mode === "FFA";
 
       const toggleLang = lang === 'fr' ? 'en' : 'fr';
@@ -332,7 +354,7 @@ export class RegistrationService {
 
         const embed = buildTeamRegisteredEmbed(
           lang,
-          tournament as RegistrationTournamentRow,
+          toRegistrationTournamentRow(tournament),
           team.name,
           rosterStr,
           "",
@@ -398,7 +420,7 @@ export class RegistrationService {
       }
 
       const url = await resolveTournamentPublicUrl(tournament.organization_id, tournament.id);
-      const embed = buildRegistrationEmbed(targetLang, tournament as RegistrationTournamentRow, url);
+      const embed = buildRegistrationEmbed(targetLang, toRegistrationTournamentRow(tournament), url);
 
       return interaction.reply({ embeds: [embed], ephemeral: true });
     } catch (e) {
@@ -427,11 +449,10 @@ export class RegistrationService {
       return interaction.reply({ content: tBot(lang, 'registration.toggleUnauthorized'), ephemeral: true });
     }
 
-    if (isRegistrationClosed(tournament as RegistrationTournamentRow)) {
+    const tRow = toRegistrationTournamentRow(tournament);
+    if (isRegistrationClosed(tRow)) {
       return interaction.reply({ content: tBot(lang, 'registration.closed'), ephemeral: true });
     }
-
-    const tRow = tournament as RegistrationTournamentRow;
     const discordCfg = readTournamentDiscordConfig(tRow.discord_config);
     const playerIdCfg = resolveTournamentPlayerIdConfig(tRow);
     const idDisplay = getPlayerIdDisplay(lang, playerIdCfg);
@@ -557,7 +578,7 @@ export class RegistrationService {
       return interaction.reply({ content: tBot(lang, 'registration.toggleUnauthorized'), ephemeral: true });
     }
 
-    const tRow = tournament as RegistrationTournamentRow;
+    const tRow = toRegistrationTournamentRow(tournament);
     if (isRegistrationClosed(tRow)) {
       return interaction.reply({ content: tBot(lang, 'registration.closed'), ephemeral: true });
     }
@@ -911,7 +932,7 @@ export class RegistrationService {
 
             const embed = buildTeamRegisteredEmbed(
               lang,
-              (tournament ?? {}) as RegistrationTournamentRow,
+              toRegistrationTournamentRow(tournament),
               cachedData.teamName,
               rosterStr,
               subsStr,
