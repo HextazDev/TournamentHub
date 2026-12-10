@@ -32,7 +32,7 @@ describe("CreateTeamSchema — REG-09 validation du corps de POST /api/teams", (
     ["members non tableau", { members: "oops" }],
     ["trop de membres", { members: Array.from({ length: 11 }, () => ({ ingame_name: "P", friend_code: "" })) }],
     ["pseudo > 50", { members: [{ ingame_name: "x".repeat(51), friend_code: "" }] }],
-    ["code ami > 25", { members: [{ ingame_name: "P", friend_code: "x".repeat(26) }] }],
+    ["identifiant / code ami > 50", { members: [{ ingame_name: "P", friend_code: "x".repeat(51) }] }],
     ["user_id non snowflake", { members: [{ user_id: "abc", ingame_name: "P", friend_code: "" }] }],
   ])("rejette : %s", (_label, patch) => {
     expect(CreateTeamSchema.safeParse({ ...valid, ...patch }).success).toBe(false);

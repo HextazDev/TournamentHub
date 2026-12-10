@@ -141,4 +141,40 @@ describe("translateBotProxyError : ne jamais exposer de HTML brut (ex. Cloudflar
       required: 5,
     });
   });
+
+  it("REG-11 / REG-12 (#153) : traduit les nouveaux codes d'erreur roster/identifiant en FR et EN", () => {
+    for (const code of ["ROSTER_LOCKED", "FFA_NO_TEAMMATES", "INVALID_FRIEND_CODE", "INVALID_PLAYER_ID", "PLAYER_ID_REQUIRED"] as const) {
+      const fr = translateBotProxyError({
+        status: 400,
+        isJson: true,
+        payload: { error: "raw", code },
+        locale: "fr",
+      }) as { error: string; code: string };
+      const en = translateBotProxyError({
+        status: 400,
+        isJson: true,
+        payload: { error: "raw", code },
+        locale: "en",
+      }) as { error: string; code: string };
+      expect(fr.code).toBe(code);
+      expect(en.code).toBe(code);
+      expect(fr.error).not.toBe("raw");
+      expect(en.error).not.toBe("raw");
+      expect(fr.error).not.toBe(en.error);
+    }
+
+    const checkInInv = translateBotProxyError({
+      status: 409,
+      isJson: true,
+      payload: { error: "raw", code: "CHECKIN_INVALIDATION_REQUIRED", current: 2, required: 4 },
+      locale: "fr",
+    }) as { error: string; code: string; current: number; required: number };
+    expect(checkInInv).toMatchObject({
+      code: "CHECKIN_INVALIDATION_REQUIRED",
+      current: 2,
+      required: 4,
+    });
+    expect(checkInInv.error).not.toBe("raw");
+    expect(checkInInv.error).toContain("2/4");
+  });
 });

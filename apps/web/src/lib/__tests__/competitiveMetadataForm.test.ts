@@ -20,6 +20,9 @@ describe("competitiveMetadataForm (#20) : validation partagée alignée sur @hub
       team_size: "",
       platform: "CROSSPLAY",
       match_format_summary: "",
+      player_id_type: "NONE",
+      player_id_label: "",
+      player_id_required: false,
     });
 
     expect(
@@ -29,6 +32,9 @@ describe("competitiveMetadataForm (#20) : validation partagée alignée sur @hub
         team_size: null,
         platform: "PC",
         match_format_summary: "FT3",
+        player_id_type: "CUSTOM",
+        player_id_label: "Tekken ID",
+        player_id_required: true,
       }),
     ).toEqual({
       game_preset: CUSTOM_GAME_OPTION,
@@ -37,6 +43,9 @@ describe("competitiveMetadataForm (#20) : validation partagée alignée sur @hub
       team_size: "",
       platform: "PC",
       match_format_summary: "FT3",
+      player_id_type: "CUSTOM",
+      player_id_label: "Tekken ID",
+      player_id_required: true,
     });
   });
 
@@ -65,7 +74,33 @@ describe("competitiveMetadataForm (#20) : validation partagée alignée sur @hub
     ).toBe(false);
   });
 
-  it("force team_size = null en mode FFA lors de la conversion en payload API", () => {
+  it("valide le libellé personnalisé d'identifiant joueur uniquement en mode CUSTOM", () => {
+    const base = { name: "Cup", description: "", ...defaultCompetitiveMetadataValues() };
+    expect(
+      schema.safeParse({
+        ...base,
+        player_id_type: "CUSTOM",
+        player_id_label: "   ",
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...base,
+        player_id_type: "CUSTOM",
+        player_id_label: "Battle\nTag",
+      }).success,
+    ).toBe(false);
+    expect(
+      schema.safeParse({
+        ...base,
+        player_id_type: "CUSTOM",
+        player_id_label: "BattleTag",
+        player_id_required: true,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("force team_size = null en mode FFA et normalise player_id_* lors de la conversion en payload API", () => {
     expect(
       toCompetitiveMetadataPayload({
         game_preset: CUSTOM_GAME_OPTION,
@@ -74,6 +109,9 @@ describe("competitiveMetadataForm (#20) : validation partagée alignée sur @hub
         team_size: "4",
         platform: "PC",
         match_format_summary: "  FT3  ",
+        player_id_type: "NONE",
+        player_id_label: "Ignored",
+        player_id_required: true,
       }),
     ).toEqual({
       game_type: "Tekken 8",
@@ -81,6 +119,9 @@ describe("competitiveMetadataForm (#20) : validation partagée alignée sur @hub
       team_size: null,
       platform: "PC",
       match_format_summary: "FT3",
+      player_id_type: "NONE",
+      player_id_label: null,
+      player_id_required: false,
     });
   });
 });

@@ -5,14 +5,29 @@ import {
   GAME_TYPE_MAX_LENGTH,
   KNOWN_GAME_TYPES,
   MATCH_FORMAT_SUMMARY_MAX_LENGTH,
+  PLAYER_ID_LABEL_MAX_LENGTH,
+  PLAYER_ID_TYPES,
   TEAM_SIZE_MAX,
   TEAM_SIZE_MIN,
   TOURNAMENT_PLATFORMS,
   type ParticipationMode,
+  type PlayerIdType,
 } from "@hub/shared";
 import { useTranslation } from "@/i18n/LanguageContext";
+import type { TranslationKey } from "@/i18n/types";
 import { formatGameType, formatPlatform } from "@/lib/gameType";
 import { CUSTOM_GAME_OPTION, type CompetitiveMetadataFormValues } from "@/lib/competitiveMetadataForm";
+
+const PLAYER_ID_TYPE_KEYS: Readonly<Record<PlayerIdType, TranslationKey>> = {
+  NONE: "adminTournaments.playerIdType_NONE",
+  SWITCH_FC: "adminTournaments.playerIdType_SWITCH_FC",
+  RIOT_ID: "adminTournaments.playerIdType_RIOT_ID",
+  EPIC_ID: "adminTournaments.playerIdType_EPIC_ID",
+  STEAM_ID: "adminTournaments.playerIdType_STEAM_ID",
+  PSN: "adminTournaments.playerIdType_PSN",
+  XBOX_GT: "adminTournaments.playerIdType_XBOX_GT",
+  CUSTOM: "adminTournaments.playerIdType_CUSTOM",
+};
 
 interface CompetitiveMetadataFieldsProps<T extends CompetitiveMetadataFormValues> {
   idPrefix: string;
@@ -20,6 +35,7 @@ interface CompetitiveMetadataFieldsProps<T extends CompetitiveMetadataFormValues
   errors: FieldErrors<T>;
   selectedGamePreset: string;
   selectedParticipationMode: ParticipationMode | string;
+  selectedPlayerIdType: PlayerIdType | string;
   variant?: "modal" | "page";
 }
 
@@ -41,6 +57,7 @@ export function CompetitiveMetadataFields<T extends CompetitiveMetadataFormValue
   errors,
   selectedGamePreset,
   selectedParticipationMode,
+  selectedPlayerIdType,
   variant = "modal",
 }: CompetitiveMetadataFieldsProps<T>) {
   const { t, locale } = useTranslation();
@@ -64,6 +81,7 @@ export function CompetitiveMetadataFields<T extends CompetitiveMetadataFormValue
   const customGameError = fieldErrorMessage(errors, "custom_game_type");
   const teamSizeError = fieldErrorMessage(errors, "team_size");
   const matchFormatError = fieldErrorMessage(errors, "match_format_summary");
+  const playerIdLabelError = fieldErrorMessage(errors, "player_id_label");
 
   return (
     <>
@@ -166,6 +184,55 @@ export function CompetitiveMetadataFields<T extends CompetitiveMetadataFormValue
           className={inputClass}
         />
         {matchFormatError && <p className="text-red-400 text-xs mt-1">{matchFormatError}</p>}
+      </div>
+
+      <div className="space-y-3 rounded-xl border border-slate-700/70 bg-slate-900/40 p-4">
+        <div className={wrapperClass}>
+          <label htmlFor={`${idPrefix}-player-id-type`} className={labelClass}>
+            {t("adminTournaments.playerIdTypeLabel")}
+          </label>
+          <select
+            id={`${idPrefix}-player-id-type`}
+            {...register(field("player_id_type"))}
+            className={selectClass}
+          >
+            {PLAYER_ID_TYPES.map((idType) => (
+              <option key={idType} value={idType}>
+                {t(PLAYER_ID_TYPE_KEYS[idType])}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-slate-400 mt-1">{t("adminTournaments.playerIdHelp")}</p>
+        </div>
+
+        {selectedPlayerIdType === "CUSTOM" && (
+          <div className={wrapperClass}>
+            <label htmlFor={`${idPrefix}-player-id-label`} className={labelClass}>
+              {t("adminTournaments.playerIdLabelField")} <span className="text-red-500">*</span>
+            </label>
+            <input
+              id={`${idPrefix}-player-id-label`}
+              type="text"
+              maxLength={PLAYER_ID_LABEL_MAX_LENGTH}
+              {...register(field("player_id_label"))}
+              placeholder={t("adminTournaments.playerIdLabelPlaceholder")}
+              className={inputClass}
+            />
+            {playerIdLabelError && <p className="text-red-400 text-xs mt-1">{playerIdLabelError}</p>}
+          </div>
+        )}
+
+        {selectedPlayerIdType !== "NONE" && (
+          <label htmlFor={`${idPrefix}-player-id-required`} className="inline-flex items-center gap-2.5 text-sm text-slate-300 cursor-pointer select-none">
+            <input
+              id={`${idPrefix}-player-id-required`}
+              type="checkbox"
+              {...register(field("player_id_required"))}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-500"
+            />
+            <span>{t("adminTournaments.playerIdRequiredLabel")}</span>
+          </label>
+        )}
       </div>
     </>
   );

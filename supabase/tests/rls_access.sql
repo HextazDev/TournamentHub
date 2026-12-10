@@ -476,5 +476,107 @@ BEGIN
   END LOOP;
 END $$;
 
+-- #153 : RPC replace_team_members fermée à anon / authenticated, contraintes player_id_* et élargissement friend_code.
+DO $$
+BEGIN
+  IF has_function_privilege('anon', 'public.replace_team_members(uuid,jsonb,boolean,varchar)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.replace_team_members(uuid,jsonb,boolean,varchar)', 'EXECUTE') THEN
+    RAISE EXCEPTION '#153: replace_team_members exécutable par anon ou authenticated';
+  END IF;
+
+  -- player_id_type = NONE interdit player_id_required = TRUE
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, player_id_type, player_id_required)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Required', 'NONE', TRUE);
+    RAISE EXCEPTION '#153: player_id_required=TRUE accepté avec player_id_type=NONE';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- player_id_type = CUSTOM exige un player_id_label non vide (NULL ou espaces seuls rejetés)
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, player_id_type, player_id_label)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Custom', 'CUSTOM', NULL);
+    RAISE EXCEPTION '#153: player_id_type=CUSTOM accepté sans player_id_label';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, player_id_type, player_id_label)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Custom Blank', 'CUSTOM', '   ');
+    RAISE EXCEPTION '#153: player_id_type=CUSTOM accepté avec player_id_label vide/espaces';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- player_id_type != CUSTOM interdit un player_id_label non nul
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, player_id_type, player_id_label)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Preset Label', 'RIOT_ID', 'Custom');
+    RAISE EXCEPTION '#153: player_id_label non nul accepté hors CUSTOM';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  -- Remplacement atomique via replace_team_members : identifiant 50 car., invalidation check-in et renommage FFA
+  UPDATE teams SET is_checked_in = TRUE WHERE id = '00000000-0000-0000-0000-0000000002a1';
+  PERFORM * FROM public.replace_team_members(
+    '00000000-0000-0000-0000-0000000002a1',
+    jsonb_build_array(
+      jsonb_build_object('ingame_name', 'Cap', 'friend_code', repeat('A', 50), 'is_captain', true),
+      jsonb_build_object('ingame_name', 'Sub', 'friend_code', '', 'is_captain', false)
+    ),
+    TRUE,
+    'RenamedA'
+  );
+  IF (SELECT count(*) FROM team_members WHERE team_id = '00000000-0000-0000-0000-0000000002a1') <> 2 THEN
+    RAISE EXCEPTION '#153: replace_team_members n''a pas inséré les 2 membres attendus';
+  END IF;
+  IF (SELECT is_checked_in FROM teams WHERE id = '00000000-0000-0000-0000-0000000002a1') <> FALSE THEN
+    RAISE EXCEPTION '#153: replace_team_members n''a pas invalidé is_checked_in atomiquement';
+  END IF;
+  IF (SELECT name FROM teams WHERE id = '00000000-0000-0000-0000-0000000002a1') <> 'RenamedA' THEN
+    RAISE EXCEPTION '#153: replace_team_members n''a pas mis à jour teams.name atomiquement';
+  END IF;
+
+  -- Rollback garanti en cas d'erreur d'insertion (ingame_name NULL) : roster et nom précédents intacts
+  BEGIN
+    PERFORM * FROM public.replace_team_members(
+      '00000000-0000-0000-0000-0000000002a1',
+      jsonb_build_array(jsonb_build_object('ingame_name', NULL, 'friend_code', '', 'is_captain', true)),
+      FALSE,
+      'ShouldRollback'
+    );
+    RAISE EXCEPTION '#153: replace_team_members a accepté un ingame_name NULL';
+  EXCEPTION WHEN not_null_violation THEN
+    NULL;
+  END;
+  IF (SELECT count(*) FROM team_members WHERE team_id = '00000000-0000-0000-0000-0000000002a1') <> 2
+     OR (SELECT name FROM teams WHERE id = '00000000-0000-0000-0000-0000000002a1') <> 'RenamedA' THEN
+    RAISE EXCEPTION '#153: rollback replace_team_members incomplet après erreur';
+  END IF;
+
+  -- Tableau vide rejeté (22023)
+  BEGIN
+    PERFORM * FROM public.replace_team_members('00000000-0000-0000-0000-0000000002a1', '[]'::jsonb);
+    RAISE EXCEPTION '#153: replace_team_members a accepté un tableau vide';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    NULL;
+  END;
+
+  -- Tournoi déjà lancé (ACTIVE) rejeté sous verrou (P0001)
+  UPDATE tournaments SET status = 'ACTIVE' WHERE id = '00000000-0000-0000-0000-0000000000b2';
+  BEGIN
+    PERFORM * FROM public.replace_team_members(
+      '00000000-0000-0000-0000-0000000002b2',
+      jsonb_build_array(jsonb_build_object('ingame_name', 'Late', 'friend_code', '', 'is_captain', true))
+    );
+    RAISE EXCEPTION '#153: replace_team_members a accepté une édition sur tournoi ACTIVE';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    NULL;
+  END;
+END $$;
+
 SELECT 'RLS OK' AS result;
 ROLLBACK;

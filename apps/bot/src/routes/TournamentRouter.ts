@@ -9,7 +9,9 @@ import {
   CreateTournamentSchema,
   LaunchTournamentSchema,
   mergeTournamentDiscordConfig,
+  normalizeTournamentPlayerIdFields,
   readTournamentDiscordConfig,
+  resolveTournamentPlayerIdConfig,
   UpdateTournamentSettingsSchema,
   type IntegrationWarning,
   type TournamentDiscordConfig,
@@ -80,6 +82,9 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
       team_size,
       platform,
       match_format_summary,
+      player_id_type,
+      player_id_label,
+      player_id_required,
       language,
       checkin_mode,
       start_at,
@@ -157,6 +162,9 @@ tournamentRouter.post("/", requireServerLevel, async (req, res) => {
       team_size,
       platform,
       match_format_summary,
+      player_id_type,
+      player_id_label,
+      player_id_required,
       status: "DRAFT",
       checkin_mode,
       start_at: start_at || null,
@@ -203,6 +211,7 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
 
     const {
       game_type, participation_mode, team_size, platform, match_format_summary,
+      player_id_type, player_id_label, player_id_required,
       start_at, checkin_start_at, checkin_end_at, checkin_mode,
       discord_registration_channel_id, discord_announcement_channel_id,
       discord_checkin_channel_id, discord_captain_role_id, discord_to_role_id,
@@ -325,6 +334,19 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
         ? match_format_summary
         : (currentTournament.match_format_summary ?? null);
 
+    const currentPlayerIdCfg = resolveTournamentPlayerIdConfig(currentTournament);
+    const nextPlayerIdType = player_id_type ?? currentPlayerIdCfg.type;
+    const rawNextPlayerIdLabel =
+      player_id_label !== undefined ? player_id_label : currentPlayerIdCfg.label;
+    const normalizedPlayerId = normalizeTournamentPlayerIdFields({
+      player_id_type: nextPlayerIdType,
+      player_id_label: rawNextPlayerIdLabel,
+      player_id_required: player_id_required !== undefined ? player_id_required : currentPlayerIdCfg.required,
+    });
+    if (normalizedPlayerId.player_id_type === "CUSTOM" && !normalizedPlayerId.player_id_label) {
+      return res.status(400).json({ error: "player_id_label: Le libellé de l'identifiant personnalisé est obligatoire" });
+    }
+
     const payload: Record<string, unknown> = {
       status: newStatus,
       game_type: nextGameType,
@@ -332,6 +354,7 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
       team_size: nextTeamSize,
       platform: nextPlatform,
       match_format_summary: nextMatchFormatSummary,
+      ...normalizedPlayerId,
       checkin_mode: resolvedCheckinMode,
       start_at: nextStartAt,
       checkin_start_at: nextCheckinStartAt,

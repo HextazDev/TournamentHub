@@ -34,7 +34,7 @@ export default async function PublicTournamentOverview({
     viewer.discordId
       ? supabaseAdmin
           .from("teams")
-          .select("id, name, is_checked_in")
+          .select("id, name, is_checked_in, team_members(id, ingame_name, friend_code, is_captain, created_at)")
           .eq("tournament_id", id)
           .eq("captain_discord_id", viewer.discordId)
           .maybeSingle()
@@ -88,8 +88,32 @@ export default async function PublicTournamentOverview({
   const checkinEnd = tournament.checkin_end_at ? new Date(tournament.checkin_end_at) : null;
   const canCheckinNow =
     tournament.status === "REGISTRATION" &&
+    tournament.checkin_mode !== "DISABLED" &&
     (!checkinStart || now >= checkinStart) &&
     (!checkinEnd || now <= checkinEnd);
+
+  const rawCaptainMembers = Array.isArray(captainTeamRow?.team_members)
+    ? (captainTeamRow.team_members as Array<{
+        id?: unknown;
+        ingame_name?: unknown;
+        friend_code?: unknown;
+        is_captain?: unknown;
+        created_at?: unknown;
+      }>)
+    : [];
+  const sortedCaptainMembers = [...rawCaptainMembers]
+    .sort((a, b) => {
+      const capA = a.is_captain === true ? 0 : 1;
+      const capB = b.is_captain === true ? 0 : 1;
+      if (capA !== capB) return capA - capB;
+      return String(a.created_at ?? "").localeCompare(String(b.created_at ?? ""));
+    })
+    .map((m, idx) => ({
+      id: typeof m.id === "string" && m.id.length > 0 ? m.id : `member-${idx}`,
+      ingame_name: typeof m.ingame_name === "string" ? m.ingame_name : "",
+      friend_code: typeof m.friend_code === "string" ? m.friend_code : "",
+      is_captain: m.is_captain === true,
+    }));
 
   // UX-01 : le prochain match du capitaine, quel que soit son état, pour ne jamais faire disparaître son action.
   const captainMatchRaw = captainTeamRow
@@ -110,8 +134,12 @@ export default async function PublicTournamentOverview({
         status={tournament.status}
         isRegistrationOpen={Boolean(tournament.is_registration_open)}
         canCheckinNow={canCheckinNow}
+        checkinMode={tournament.checkin_mode ?? "ENABLED"}
         participationMode={tournament.participation_mode ?? "TEAM"}
         teamSize={tournament.team_size ?? null}
+        playerIdType={tournament.player_id_type ?? "NONE"}
+        playerIdLabel={tournament.player_id_label ?? null}
+        playerIdRequired={Boolean(tournament.player_id_required)}
         viewerDiscordId={viewer.discordId}
         captainTeam={
           captainTeamRow
@@ -119,6 +147,7 @@ export default async function PublicTournamentOverview({
                 id: String(captainTeamRow.id),
                 name: String(captainTeamRow.name),
                 is_checked_in: Boolean(captainTeamRow.is_checked_in),
+                members: sortedCaptainMembers,
               }
             : null
         }
