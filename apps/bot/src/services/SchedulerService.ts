@@ -13,7 +13,20 @@ import { logger } from "../utils/logger";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
 import { assertChannelInGuild } from "../utils/discordChannel";
 import { IntegrationBus } from "./IntegrationBus";
-import { readTournamentDiscordConfig, type Tournament } from "@hub/shared";
+import {
+  readTournamentDiscordConfig,
+  renderAnnouncementTemplate,
+  sanitizeDiscordMentions,
+  type Tournament,
+} from "@hub/shared";
+import {
+  DISCORD_ALLOWED_MENTIONS_USERS_MAX,
+  DISCORD_EMBED_DESCRIPTION_MAX_LENGTH,
+  DISCORD_MESSAGE_MAX_LENGTH,
+  NO_DISCORD_MENTIONS,
+  resolveTournamentPublicUrl,
+} from "../utils/discordAnnouncement";
+import { truncateDiscordText } from "../utils/discordText";
 
 export type SchedulableTournament = Pick<Tournament, "id"> &
   Partial<Pick<Tournament, "checkin_mode" | "checkin_start_at" | "checkin_end_at" | "organization_id" | "status">>;
@@ -159,6 +172,8 @@ export class SchedulerService {
       .single();
 
     if (!tournament) return;
+    const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+    if (!discordCfg.modules.announce_checkin) return;
     if (!(await resolveActiveDiscordGuild(tournament.organization_id))) return;
 
     // Already has a message ID — the embed was published, skip
@@ -169,7 +184,7 @@ export class SchedulerService {
 
     // No message ID — but maybe the message was sent and the ID wasn't saved (crash before DB write).
     // Check if the bot already sent a recent message in the check-in channel.
-    const checkinChannelId = readTournamentDiscordConfig(tournament.discord_config).checkin_channel_id;
+    const checkinChannelId = discordCfg.checkin_channel_id;
     if (checkinChannelId) {
       const alreadySent = await this.botAlreadySentCheckinMessage(checkinChannelId, tournamentId);
       if (alreadySent) {
@@ -248,13 +263,15 @@ export class SchedulerService {
 
     if (!tournament) return;
 
+    const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+    if (!discordCfg.modules.announce_checkin) return;
+
     // Double-check: if message already exists, skip (idempotence CHK-01)
     if (tournament.checkin_message_id) {
       logger.info(`[Scheduler] Check-in message already exists for ${tournamentId}, skipping.`);
       return;
     }
 
-    const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
     const checkinChannelId = discordCfg.checkin_channel_id;
     const captainRoleId = discordCfg.captain_role_id;
 
@@ -274,14 +291,24 @@ export class SchedulerService {
       ? tBot(lang, "checkin.openMention", { role: `<@&${captainRoleId}>` })
       : tBot(lang, "checkin.openNoMention");
 
+    const closesAt = tournament.checkin_end_at
+      ? `<t:${Math.floor(new Date(tournament.checkin_end_at).getTime() / 1000)}:R>`
+      : "";
+    const url = await resolveTournamentPublicUrl(tournament.organization_id, tournamentId);
+    const description = discordCfg.templates.checkin
+      ? renderAnnouncementTemplate(discordCfg.templates.checkin, {
+          tournamentName: tournament.name,
+          checkinEnd: closesAt,
+          url,
+        })
+      : tBot(lang, "checkin.openDescription", {
+          name: sanitizeDiscordMentions(String(tournament.name ?? "")),
+          closesAt,
+        });
+
     const checkinEmbed = new EmbedBuilder()
       .setTitle(tBot(lang, "checkin.openTitle"))
-      .setDescription(
-        tBot(lang, "checkin.openDescription", {
-          name: tournament.name,
-          closesAt: `<t:${Math.floor(new Date(tournament.checkin_end_at).getTime() / 1000)}:R>`,
-        }),
-      )
+      .setDescription(truncateDiscordText(description, DISCORD_EMBED_DESCRIPTION_MAX_LENGTH))
       .setColor(0x00ff00);
 
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -296,6 +323,7 @@ export class SchedulerService {
       content: mentionsMessage,
       embeds: [checkinEmbed],
       components: [row],
+      allowedMentions: captainRoleId ? { parse: [], roles: [captainRoleId] } : NO_DISCORD_MENTIONS,
     });
 
     // Save message ID immediately
@@ -308,6 +336,15 @@ export class SchedulerService {
   }
 
   private static async handleReminders(tournamentId: string, minutesLeft: number) {
+    if (!this.client) return;
+    await this.sendCheckinReminders(tournamentId, minutesLeft, this.client);
+  }
+
+  /**
+   * Envoie les rappels de check-in Discord (J-30 / J-10) en vérifiant le cloisonnement du salon (SEC-01),
+   * en ignorant les capitaines synthétiques Web et en découpant les envois sous les limites Discord (100 mentions / 2000 car.).
+   */
+  public static async sendCheckinReminders(tournamentId: string, minutesLeft: number, client: Client): Promise<void> {
     try {
       logger.info(`[Scheduler] Warning: Check-in closes in ${minutesLeft}min for tournament ${tournamentId}`);
 
@@ -318,8 +355,10 @@ export class SchedulerService {
         .eq("id", tournamentId)
         .single();
 
-      const checkinChannelId = readTournamentDiscordConfig(tournament?.discord_config).checkin_channel_id;
-      if (!tournament || !checkinChannelId) return;
+      const discordCfg = readTournamentDiscordConfig(tournament?.discord_config);
+      if (!tournament || !discordCfg.modules.announce_checkin) return;
+      const checkinChannelId = discordCfg.checkin_channel_id;
+      if (!checkinChannelId) return;
       const guildId = await resolveActiveDiscordGuild(tournament.organization_id);
       if (!guildId) return;
 
@@ -331,12 +370,50 @@ export class SchedulerService {
 
       if (!teams || teams.length === 0) return;
 
-      const channel = (await this.client.channels.fetch(checkinChannelId)) as TextChannel;
+      const captainIds = [
+        ...new Set(
+          teams
+            .map((t) => t.captain_discord_id)
+            .filter((id): id is string => typeof id === "string" && /^\d{17,20}$/.test(id)),
+        ),
+      ];
+      if (captainIds.length === 0) return;
+
+      const channel = (await client.channels.fetch(checkinChannelId)) as TextChannel | null;
       if (!channel || !("send" in channel)) return;
+      assertChannelInGuild(channel, guildId, checkinChannelId);
 
       const lang = await getGuildLanguage(guildId, tournamentId);
-      const mentions = teams.map((t) => `<@${t.captain_discord_id}>`).join(" ");
-      await channel.send(tBot(lang, "checkin.reminder", { minutes: minutesLeft, mentions }));
+      const chunks: string[][] = [];
+      let currentChunk: string[] = [];
+      for (const captainId of captainIds) {
+        const candidateChunk = [...currentChunk, captainId];
+        const candidateContent = tBot(lang, "checkin.reminder", {
+          minutes: minutesLeft,
+          mentions: candidateChunk.map((id) => `<@${id}>`).join(" "),
+        });
+        if (
+          currentChunk.length > 0 &&
+          (candidateChunk.length > DISCORD_ALLOWED_MENTIONS_USERS_MAX ||
+            candidateContent.length > DISCORD_MESSAGE_MAX_LENGTH)
+        ) {
+          chunks.push(currentChunk);
+          currentChunk = [captainId];
+        } else {
+          currentChunk = candidateChunk;
+        }
+      }
+      if (currentChunk.length > 0) {
+        chunks.push(currentChunk);
+      }
+
+      for (const chunk of chunks) {
+        const mentions = chunk.map((id) => `<@${id}>`).join(" ");
+        await channel.send({
+          content: tBot(lang, "checkin.reminder", { minutes: minutesLeft, mentions }),
+          allowedMentions: { parse: [], users: chunk },
+        });
+      }
     } catch (e) {
       logger.error("[Scheduler] Failed sending reminders:", e);
     }
@@ -374,7 +451,10 @@ export class SchedulerService {
 
     if (!latestTournament?.checkin_message_id) return;
 
-    const checkinChannelId = readTournamentDiscordConfig(latestTournament.discord_config).checkin_channel_id;
+    const discordCfg = readTournamentDiscordConfig(latestTournament.discord_config);
+    if (!discordCfg.modules.announce_checkin) return;
+
+    const checkinChannelId = discordCfg.checkin_channel_id;
     if (!checkinChannelId) return;
 
     const channel = (await client.channels.fetch(checkinChannelId)) as TextChannel | null;
@@ -395,6 +475,7 @@ export class SchedulerService {
         content: tBot(lang, "checkin.closedContent"),
         embeds: [checkinEmbed],
         components: [],
+        allowedMentions: NO_DISCORD_MENTIONS,
       });
     }
   }

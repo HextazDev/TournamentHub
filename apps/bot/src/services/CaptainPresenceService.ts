@@ -11,8 +11,8 @@ import { resolveActiveDiscordGuild } from "../utils/tenant";
  */
 export type PresenceTeam = Pick<Team, "id" | "tournament_id" | "name" | "captain_discord_id">;
 
-export type NicknameOutcome = "applied" | "unchanged" | "not_manageable" | "failed";
-export type RoleOutcome = "applied" | "unchanged" | "not_configured" | "not_found" | "above_bot" | "failed";
+export type NicknameOutcome = "applied" | "unchanged" | "disabled" | "not_manageable" | "failed";
+export type RoleOutcome = "applied" | "unchanged" | "disabled" | "not_configured" | "not_found" | "above_bot" | "failed";
 export type PresenceSkipReason = "tournament_not_found" | "guild_unavailable" | "member_unavailable";
 
 export type PresenceReport =
@@ -65,9 +65,16 @@ interface ResolvedTarget {
   guild: Guild;
   member: GuildMember;
   roleId: string | null;
+  renameEnabled: boolean;
+  roleEnabled: boolean;
 }
 
-async function resolveTarget(client: Client, team: PresenceTeam): Promise<ResolvedTarget | PresenceSkipReason> {
+type TargetResolution =
+  | { kind: "target"; target: ResolvedTarget }
+  | { kind: "disabled" }
+  | { kind: "skipped"; reason: PresenceSkipReason };
+
+async function resolveTarget(client: Client, team: PresenceTeam): Promise<TargetResolution> {
   const { data: tourney, error } = await supabase
     .from("tournaments")
     .select("organization_id, discord_config")
@@ -76,12 +83,21 @@ async function resolveTarget(client: Client, team: PresenceTeam): Promise<Resolv
 
   if (error || !tourney?.organization_id) {
     logger.error(`[CaptainPresence] Tournament lookup failed`, { teamId: team.id, tournamentId: team.tournament_id, error });
-    return "tournament_not_found";
+    return { kind: "skipped", reason: "tournament_not_found" };
+  }
+
+  const discordCfg = readTournamentDiscordConfig(tourney.discord_config);
+  const renameEnabled = discordCfg.modules.rename_captain_nickname;
+  const roleEnabled = discordCfg.modules.assign_captain_role;
+
+  // DISC-20 (#142) : si les deux modules de présence sont coupés, aucun appel Discord inutile.
+  if (!renameEnabled && !roleEnabled) {
+    return { kind: "disabled" };
   }
 
   const guildId = await resolveActiveDiscordGuild(tourney.organization_id);
   if (!guildId) {
-    return "guild_unavailable";
+    return { kind: "skipped", reason: "guild_unavailable" };
   }
 
   const ctx: PresenceContext = { guildId, teamId: team.id };
@@ -91,7 +107,7 @@ async function resolveTarget(client: Client, team: PresenceTeam): Promise<Resolv
     guild = await client.guilds.fetch(guildId);
   } catch (fetchError) {
     warn("Discord guild unavailable", ctx, "guild_unavailable", fetchError);
-    return "guild_unavailable";
+    return { kind: "skipped", reason: "guild_unavailable" };
   }
 
   let member: GuildMember;
@@ -99,11 +115,20 @@ async function resolveTarget(client: Client, team: PresenceTeam): Promise<Resolv
     member = await guild.members.fetch(team.captain_discord_id);
   } catch (fetchError) {
     warn("Captain is not a member of the guild", ctx, "member_unavailable", fetchError);
-    return "member_unavailable";
+    return { kind: "skipped", reason: "member_unavailable" };
   }
 
-  const discordCfg = readTournamentDiscordConfig(tourney.discord_config);
-  return { ctx, guild, member, roleId: discordCfg.captain_role_id };
+  return {
+    kind: "target",
+    target: {
+      ctx,
+      guild,
+      member,
+      roleId: discordCfg.captain_role_id,
+      renameEnabled,
+      roleEnabled,
+    },
+  };
 }
 
 /** Cache d'abord, puis Discord : un cache froid ne doit pas faire échouer l'attribution (DISC-10). */
@@ -176,21 +201,29 @@ async function updateCaptainRole(target: ResolvedTarget, mode: "add" | "remove")
 }
 
 export async function applyPresence(client: Client, team: PresenceTeam): Promise<PresenceReport> {
-  const target = await resolveTarget(client, team);
-  if (typeof target === "string") return { status: "skipped", reason: target };
+  const resolved = await resolveTarget(client, team);
+  if (resolved.kind === "disabled") return { status: "done", nickname: "disabled", role: "disabled" };
+  if (resolved.kind === "skipped") return { status: "skipped", reason: resolved.reason };
 
-  const nickname = await setTeamNickname(target.member, team, target.ctx);
-  const role = await updateCaptainRole(target, "add");
+  const { target } = resolved;
+  const nickname: NicknameOutcome = target.renameEnabled
+    ? await setTeamNickname(target.member, team, target.ctx)
+    : "disabled";
+  const role: RoleOutcome = target.roleEnabled ? await updateCaptainRole(target, "add") : "disabled";
   logger.info(`[CaptainPresence] applyPresence done`, { ...target.ctx, nickname, role });
   return { status: "done", nickname, role };
 }
 
 export async function removePresence(client: Client, team: PresenceTeam): Promise<PresenceReport> {
-  const target = await resolveTarget(client, team);
-  if (typeof target === "string") return { status: "skipped", reason: target };
+  const resolved = await resolveTarget(client, team);
+  if (resolved.kind === "disabled") return { status: "done", nickname: "disabled", role: "disabled" };
+  if (resolved.kind === "skipped") return { status: "skipped", reason: resolved.reason };
 
-  const nickname = await clearTeamNickname(target.member, team, target.ctx);
-  const role = await updateCaptainRole(target, "remove");
+  const { target } = resolved;
+  const nickname: NicknameOutcome = target.renameEnabled
+    ? await clearTeamNickname(target.member, team, target.ctx)
+    : "disabled";
+  const role: RoleOutcome = target.roleEnabled ? await updateCaptainRole(target, "remove") : "disabled";
   logger.info(`[CaptainPresence] removePresence done`, { ...target.ctx, nickname, role });
   return { status: "done", nickname, role };
 }

@@ -13,6 +13,7 @@ const team = { id: "team-1", tournament_id: "t-1", name: "Les Invincibles", capt
 interface FakeOptions {
   roleId?: string | null;
   discordEnabled?: boolean;
+  modules?: Record<string, boolean>;
   manageable?: boolean;
   nickname?: string | null;
   hasRole?: boolean;
@@ -33,13 +34,17 @@ const ORG_ID = "00000000-0000-0000-0000-000000000011";
 function setup(o: FakeOptions = {}) {
   const roleId = o.roleId === undefined ? "role-cap" : o.roleId;
   const discordEnabled = o.discordEnabled ?? true;
+  const discordConfig: Record<string, unknown> = {
+    ...(roleId ? { captain_role_id: roleId } : {}),
+    ...(o.modules ? { modules: o.modules } : {}),
+  };
   db.from.mockImplementation((table: string) => {
     if (table === "tournaments") {
       return {
         select: () => ({
           eq: () => ({
             single: async () => ({
-              data: { organization_id: ORG_ID, discord_config: roleId ? { captain_role_id: roleId } : {} },
+              data: { organization_id: ORG_ID, discord_config: discordConfig },
               error: null,
             }),
           }),
@@ -220,5 +225,37 @@ describe("CaptainPresenceService.removePresence", () => {
     const report = await removePresence(client, team);
     expect(report).toEqual({ status: "done", nickname: "unchanged", role: "unchanged" });
     expect(member.setNickname).not.toHaveBeenCalled();
+  });
+
+  it("DISC-20: respecte assign_captain_role et rename_captain_nickname indépendamment au check-in et check-out", async () => {
+    const onlyRole = setup({ modules: { rename_captain_nickname: false, assign_captain_role: true } });
+    const r1 = await applyPresence(onlyRole.client, team);
+    expect(r1).toEqual({ status: "done", nickname: "disabled", role: "applied" });
+    expect(onlyRole.member.setNickname).not.toHaveBeenCalled();
+    expect(onlyRole.member.roles.add).toHaveBeenCalledOnce();
+    expect(hasPresenceFailure(r1)).toBe(false);
+
+    const onlyNick = setup({ modules: { rename_captain_nickname: true, assign_captain_role: false } });
+    const r2 = await applyPresence(onlyNick.client, team);
+    expect(r2).toEqual({ status: "done", nickname: "applied", role: "disabled" });
+    expect(onlyNick.member.setNickname).toHaveBeenCalledOnce();
+    expect(onlyNick.member.roles.add).not.toHaveBeenCalled();
+    expect(hasPresenceFailure(r2)).toBe(false);
+
+    const bothOff = setup({ modules: { rename_captain_nickname: false, assign_captain_role: false } });
+    const r3 = await applyPresence(bothOff.client, team);
+    expect(r3).toEqual({ status: "done", nickname: "disabled", role: "disabled" });
+    expect(bothOff.client.guilds.fetch).not.toHaveBeenCalled();
+    expect(hasPresenceFailure(r3)).toBe(false);
+
+    const removeOnlyRole = setup({
+      nickname: "Les Invincibles",
+      hasRole: true,
+      modules: { rename_captain_nickname: false, assign_captain_role: true },
+    });
+    const r4 = await removePresence(removeOnlyRole.client, team);
+    expect(r4).toEqual({ status: "done", nickname: "disabled", role: "applied" });
+    expect(removeOnlyRole.member.setNickname).not.toHaveBeenCalled();
+    expect(removeOnlyRole.member.roles.remove).toHaveBeenCalledOnce();
   });
 });

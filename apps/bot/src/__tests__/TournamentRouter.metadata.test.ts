@@ -5,6 +5,8 @@ const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 const tenantMock = vi.hoisted(() => ({
   verifyTournamentOrganization: vi.fn(async (_tournamentId: string, tenantId: string) => tenantId === "org-a"),
+  discordEnabled: false,
+  discordConfig: {} as Record<string, unknown>,
 }));
 
 vi.mock("../lib/supabase", () => ({
@@ -22,7 +24,15 @@ vi.mock("../utils/tenant", async (importOriginal) => ({
     tenantMock.verifyTournamentOrganization(tournamentId, tenantId),
   resolveOrganization: async (tenantId: string) =>
     tenantId === "org-a"
-      ? { id: "org-a", slug: "org-a", name: "Org A", language: "fr", discordEnabled: false, discordGuildId: null, discordConfig: {} }
+      ? {
+          id: "org-a",
+          slug: "org-a",
+          name: "Org A",
+          language: "fr",
+          discordEnabled: tenantMock.discordEnabled,
+          discordGuildId: tenantMock.discordEnabled ? "111111111111111111" : null,
+          discordConfig: tenantMock.discordConfig,
+        }
       : null,
 }));
 vi.mock("../services/SchedulerService", () => ({
@@ -623,4 +633,85 @@ describe("REG-11 (#153) : Configuration opt-in d'identifiant joueur sur Tourname
       player_id_required: false,
     });
   });
+
+  it("DISC-20 / REG-13 / SEC-01: hérite des modules par défaut de l'org, persiste modules/templates/modal_mode et refuse les abus", async () => {
+    try {
+      // 1. Héritage des modules par défaut de l'organisation lorsque Discord est actif
+      tenantMock.discordEnabled = true;
+      tenantMock.discordConfig = {
+        modules: { rename_captain_nickname: false, auto_create_channels: false },
+      };
+
+      const created = await callRoute(tournamentRouter, {
+        method: "POST",
+        path: "/",
+        adminCheck: ownerA,
+        body: { organization_id: ORG_A, name: "Inherited Cup" },
+      });
+      expect(created.status).toBe(201);
+      expect((created.body as { discord_config?: Record<string, unknown> }).discord_config).toMatchObject({
+        modules: { rename_captain_nickname: false, auto_create_channels: false },
+      });
+
+      // 1b. SEC-26 : si Discord est coupé, aucun module par défaut n'est hérité
+      tenantMock.discordEnabled = false;
+      const createdOffline = await callRoute(tournamentRouter, {
+        method: "POST",
+        path: "/",
+        adminCheck: ownerA,
+        body: { organization_id: ORG_A, name: "Web Only Cup" },
+      });
+      expect(createdOffline.status).toBe(201);
+      expect((createdOffline.body as { discord_config?: Record<string, unknown> }).discord_config).toEqual({});
+
+      // 2. Mise à jour des modules, templates et verrouillage auto sur MULTILINE_ROSTER quand team_size > 4
+      const updated = await callRoute(tournamentRouter, {
+        method: "PUT",
+        path: `/${T_A}/settings`,
+        adminCheck: ownerA,
+        body: {
+          team_size: 5,
+          discord_modules: { announce_match_results: false, announce_tournament_end: true },
+          discord_templates: { tournament_end: "Bravo {winner} ! {podium}" },
+          discord_registration_modal_mode: "INDIVIDUAL_FIELDS",
+        },
+      });
+      expect(updated.status).toBe(200);
+      expect((updated.body as { discord_config?: Record<string, unknown> }).discord_config).toMatchObject({
+        modules: { announce_match_results: false, announce_tournament_end: true },
+        templates: { tournament_end: "Bravo {winner} ! {podium}" },
+        registration_modal_mode: "MULTILINE_ROSTER",
+      });
+
+      // 3. Rejet 400 sur template > 1500 caractères ou module inconnu
+      const badTemplate = await callRoute(tournamentRouter, {
+        method: "PUT",
+        path: `/${T_A}/settings`,
+        adminCheck: ownerA,
+        body: { discord_templates: { registration_open: "x".repeat(1501) } },
+      });
+      expect(badTemplate.status).toBe(400);
+
+      const badModule = await callRoute(tournamentRouter, {
+        method: "PUT",
+        path: `/${T_A}/settings`,
+        adminCheck: ownerA,
+        body: { discord_modules: { fake_module: true } },
+      });
+      expect(badModule.status).toBe(400);
+
+      // 4. SEC-01 : refus 403 cross-organisation
+      const crossOrg = await callRoute(tournamentRouter, {
+        method: "PUT",
+        path: `/${T_A}/settings`,
+        adminCheck: ownerB,
+        body: { discord_modules: { announce_checkin: false } },
+      });
+      expect(crossOrg.status).toBe(403);
+    } finally {
+      tenantMock.discordEnabled = false;
+      tenantMock.discordConfig = {};
+    }
+  });
 });
+
