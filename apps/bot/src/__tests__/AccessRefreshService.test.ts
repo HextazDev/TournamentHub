@@ -68,6 +68,16 @@ describe("refreshGuildAccess (SEC-05 / DISC-08)", () => {
     expect(log.error).not.toHaveBeenCalled();
   });
 
+  it("AUD-CLN-01 : sans client Discord, invalide tous les identifiants sans resynchroniser ni journaliser d'erreur", async () => {
+    refreshGuildAccess(undefined, "o1");
+    await flush();
+    expect(access.invalidateGuildAccess).toHaveBeenCalledWith("o1");
+    expect(access.invalidateGuildAccess).toHaveBeenCalledWith("s1");
+    expect(access.invalidateGuildAccess).toHaveBeenCalledWith("g1");
+    expect(registry.syncGuildAdmins).not.toHaveBeenCalled();
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
   it("ne bloque jamais l'appelant : une synchro qui ne se résout pas ne retient rien", () => {
     registry.syncGuildAdmins.mockReturnValue(new Promise(() => undefined));
     const started = Date.now();

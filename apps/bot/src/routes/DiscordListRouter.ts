@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { getAuthenticatedGuildId } from "../utils/tenant";
+import { getCallerDiscordId } from "../utils/caller";
 import { DomainError, sendServerError } from "../utils/serverError";
 import { ChannelAccessService, type MinimalGuild, type MinimalGuildMember } from "../services/ChannelAccessService";
 
@@ -36,7 +37,7 @@ const LISTERS: Record<"roles" | "channels" | "members", Lister> = {
       .map((role) => ({ id: role.id, name: role.name, color: role.hexColor }))
       .sort(byName),
   channels: async (guild, req) => {
-    const discordId = req.adminCheck?.discordId ?? (req.headers["x-discord-user-id"] as string | undefined);
+    const discordId = getCallerDiscordId(req);
     if (!discordId) {
       throw new Error("Missing discord user id");
     }

@@ -20,13 +20,28 @@ vi.mock("../lib/supabase", () => ({
 }));
 vi.mock("../utils/logger", () => ({ logger: log }));
 vi.mock("../services/SchedulerService", () => ({ SchedulerService: scheduler }));
-vi.mock("../services/AccessRefreshService", () => ({ refreshGuildAccess: vi.fn() }));
+const accessRefresh = vi.hoisted(() => ({ refreshGuildAccess: vi.fn() }));
+vi.mock("../services/AccessRefreshService", () => accessRefresh);
 vi.mock("../utils/tenant", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/tenant")>()),
   resolveOrganization: async (tenantId: string) =>
     tenantId === "org-a"
       ? { id: "org-a", slug: "org-a", name: "Org A", language: "en", discordEnabled: false, discordGuildId: null, discordConfig: { to_role_id: "999" } }
-      : null,
+      : tenantId === "org-d"
+        ? {
+            id: "org-d",
+            slug: "org-d",
+            name: "Org D",
+            language: "fr",
+            discordEnabled: true,
+            discordGuildId: "222222222222222222",
+            discordConfig: {
+              registration_channel_id: "333333333333333333",
+              to_role_id: "444444444444444444",
+              modules: { announce_checkin: false },
+            },
+          }
+        : null,
 }));
 
 import { UpdateTournamentSettingsSchema, CreateTournamentSchema, type OrganizationAccess } from "@hub/shared";
@@ -37,7 +52,8 @@ import { setRegistrationOpen, stopCheckin } from "../services/TournamentRegistra
 const T_A = "11111111-1111-4111-8111-111111111111";
 const ownerAccess: OrganizationAccess = { level: "SERVER", reason: "SERVER_OWNER", nativeRole: "ORG_OWNER" };
 const tournamentToAccess: OrganizationAccess = { level: "TOURNAMENT", tournamentIds: [T_A] };
-const noDiscord = { discordId: undefined, discordClient: undefined };
+const noDiscord = { discordId: null, discordClient: undefined };
+const TO_ROLE = "123456789012345678";
 
 function seed(extra: Record<string, unknown> = {}): FakeSupabase {
   db.current = new FakeSupabase({
@@ -86,18 +102,51 @@ describe("TournamentSettingsService.createTournament", () => {
     expect(created).toMatchObject({ status: "DRAFT", organization_id: "org-a", language: "en" });
     expect((created as { discord_config: Record<string, unknown> }).discord_config.to_role_id ?? null).toBeNull();
   });
+
+  it("AUD-DAT-03 : hérite des salons, du rôle TO et des modules d'une organisation à Discord actif", async () => {
+    const created = await createTournament("org-d", CreateTournamentSchema.parse({ name: "Cup" }), noDiscord);
+    expect(created).toMatchObject({
+      organization_id: "org-d",
+      discord_config: {
+        registration_channel_id: "333333333333333333",
+        to_role_id: "444444444444444444",
+        modules: { announce_checkin: false },
+      },
+    });
+    // SEC-05 / DISC-08 : le rôle TO hérité ouvre l'accès au panel, même sans client Discord connecté.
+    expect(accessRefresh.refreshGuildAccess).toHaveBeenCalledWith(undefined, "org-d");
+  });
+
+  it("SEC-05 : sans rôle TO, la création ne rafraîchit pas les accès", async () => {
+    await createTournament("org-a", CreateTournamentSchema.parse({ name: "Cup" }), noDiscord);
+    expect(accessRefresh.refreshGuildAccess).not.toHaveBeenCalled();
+  });
 });
 
 describe("TournamentSettingsService.updateTournamentSettings", () => {
   it("SEC-22 : un TO de tournoi ne peut pas changer le rôle TO (403 TOURNAMENT_ROLES_RESERVED, aucune écriture)", async () => {
     const fake = seed();
-    const input = UpdateTournamentSettingsSchema.parse({ discord_to_role_id: "123456789012345678" });
+    const input = UpdateTournamentSettingsSchema.parse({ discord_to_role_id: TO_ROLE });
     await expectDomainError(
       updateTournamentSettings(T_A, "org-a", input, { ...noDiscord, access: tournamentToAccess }),
       403,
       { code: "TOURNAMENT_ROLES_RESERVED" },
     );
     expect(fake.writes).toEqual([]);
+  });
+
+  it("SEC-05 / DISC-08 : un changement de rôle TO par un gérant rafraîchit les accès de l'organisation", async () => {
+    const input = UpdateTournamentSettingsSchema.parse({ discord_to_role_id: TO_ROLE });
+    const updated = await updateTournamentSettings(T_A, "org-a", input, { ...noDiscord, access: ownerAccess });
+    expect(updated).toMatchObject({ discord_config: { to_role_id: TO_ROLE } });
+    expect(accessRefresh.refreshGuildAccess).toHaveBeenCalledWith(undefined, "org-a");
+  });
+
+  it("SEC-05 : rôle TO inchangé ➜ aucun rafraîchissement des accès", async () => {
+    seed({ discord_config: { to_role_id: TO_ROLE, captain_role_id: null } });
+    const input = UpdateTournamentSettingsSchema.parse({ discord_to_role_id: TO_ROLE });
+    await updateTournamentSettings(T_A, "org-a", input, { ...noDiscord, access: ownerAccess });
+    expect(accessRefresh.refreshGuildAccess).not.toHaveBeenCalled();
   });
 
   it("404 si le tournoi n'existe pas", async () => {

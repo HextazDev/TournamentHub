@@ -11,6 +11,7 @@ import {
   UpdateTournamentSettingsSchema,
   type IntegrationWarning,
 } from "@hub/shared";
+import { getCallerDiscordId } from "../utils/caller";
 import { sendServerError } from "../utils/serverError";
 import { requireServerLevel, requireTournamentScope, tournamentFrom } from "../middleware/auth";
 import { IntegrationBus, type IntegrationEventName } from "../services/IntegrationBus";
@@ -35,7 +36,7 @@ async function emitForTenant(
 /** Membre Discord à l'origine de la requête et client du bot, transmis aux services. */
 function actorOf(req: Request): TournamentActor {
   return {
-    discordId: req.adminCheck?.discordId ?? (req.headers["x-discord-user-id"] as string | undefined),
+    discordId: getCallerDiscordId(req),
     discordClient: req.app.locals.discordClient as Client | undefined,
   };
 }
@@ -272,7 +273,7 @@ tournamentRouter.post("/:id/registrations", tournamentScope, async (req, res) =>
     const integrationWarnings = await emitForTenant("onRegistrationOpened", authGuildId, tournamentId, req);
     res.json({ success: true, message: "Registration action executed.", integrationWarnings });
   } catch (error: unknown) {
-    sendServerError(res, error, "TournamentRouter.registrations");
+    sendServerError(res, error, `TournamentRouter.registrations ${req.params.id}`);
   }
 });
 

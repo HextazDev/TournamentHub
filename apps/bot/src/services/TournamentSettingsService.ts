@@ -19,7 +19,7 @@ import { supabase } from "../lib/supabase";
 import { logger } from "../utils/logger";
 import { DomainError } from "../utils/serverError";
 import { resolveOrganization } from "../utils/tenant";
-import { refreshGuildAccess, type GuildFetcher } from "./AccessRefreshService";
+import { refreshGuildAccess } from "./AccessRefreshService";
 import { ChannelAccessService } from "./ChannelAccessService";
 import { SchedulerService } from "./SchedulerService";
 
@@ -28,7 +28,7 @@ import { SchedulerService } from "./SchedulerService";
 
 /** Membre à l'origine de la requête et client Discord du bot (absent si le bot n'est pas connecté). */
 export interface TournamentActor {
-  discordId: string | undefined;
+  discordId: string | null;
   discordClient: Client | undefined;
 }
 
@@ -68,17 +68,12 @@ async function assertChannelsAccessible(
   }
 }
 
-/** Client de repli quand le bot n'est pas connecté : aucun serveur à charger (resynchronisation journalisée en échec). */
-const NO_DISCORD_CLIENT: GuildFetcher = {
-  guilds: { fetch: () => Promise.reject(new Error("Discord client unavailable")) },
-};
-
 /**
  * SEC-05 / DISC-08 : un rôle TO de tournoi ouvre l'accès au panel. Le cache d'accès est invalidé sous chaque
  * identifiant de l'organisation et l'annuaire resynchronisé, même sans client Discord (invalidation seule).
  */
 function refreshPanelAccess(actor: TournamentActor, organizationId: string): void {
-  refreshGuildAccess(actor.discordClient ?? NO_DISCORD_CLIENT, organizationId);
+  refreshGuildAccess(actor.discordClient, organizationId);
 }
 
 /** POST /api/tournaments : crée un tournoi en DRAFT dans l'organisation `tenantId`. */
@@ -150,7 +145,7 @@ export async function createTournament(
   const { data: created, error } = await supabase.from("tournaments").insert(insertPayload).select().single();
   if (error) throw error;
 
-  if (readTournamentDiscordConfig(created?.discord_config).to_role_id) {
+  if (readTournamentDiscordConfig(created.discord_config).to_role_id) {
     refreshPanelAccess(actor, org.id);
   }
   return created;
