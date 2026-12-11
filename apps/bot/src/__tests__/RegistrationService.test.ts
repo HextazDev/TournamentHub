@@ -517,6 +517,96 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     });
   });
 
+  it.each([
+    {
+      label: "AUTO-02: inscriptions fermées entre le modal et la soumission (REGISTRATION_CLOSED) ➜ message closed",
+      rpcResult: { data: null, error: { code: "P0001", message: "REGISTRATION_CLOSED" } },
+      expected: "inscriptions sont terminées",
+    },
+    {
+      label: "REG-06: résultat create_team_with_members hors contrat ➜ erreur générique, aucune annonce",
+      rpcResult: { data: [], error: null },
+      expected: "Une erreur est survenue",
+    },
+  ])("$label", async ({ rpcResult, expected }) => {
+    const tournamentId = `tourney-${expected.length}`;
+    const mockChannelSend = vi.fn().mockResolvedValue(undefined);
+    (supabase.rpc as ReturnType<typeof vi.fn>).mockResolvedValue(rpcResult);
+    (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: "org-1", external_id: "guild-1", enabled: true, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: { id: "org-1", slug: "org-1", name: "Org", language: "fr" }, error: null }),
+        };
+      }
+      if (table === "tournaments") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: {
+              id: tournamentId,
+              organization_id: "org-1",
+              status: "REGISTRATION",
+              is_registration_open: true,
+              language: "fr",
+              participation_mode: "FFA",
+              team_size: null,
+              player_id_type: "NONE",
+              player_id_required: false,
+              discord_config: { registration_channel_id: "ch-reg-1", modules: { announce_team_registered: true } },
+            },
+            error: null,
+          }),
+        };
+      }
+      if (table === "teams") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ count: 0, error: null }) }),
+          }),
+        };
+      }
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        single: vi.fn().mockResolvedValue({ data: null, error: null }),
+      };
+    });
+
+    const mockEditReply = vi.fn().mockResolvedValue(undefined);
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: `modal_register_main_${tournamentId}`,
+      guildId: "guild-1",
+      user: { id: "captain-race" },
+      fields: { getTextInputValue: () => "LateSquad" },
+      deferReply: vi.fn().mockResolvedValue(undefined),
+      editReply: mockEditReply,
+      client: {
+        channels: {
+          fetch: vi.fn().mockResolvedValue({ id: "ch-reg-1", guildId: "guild-1", isTextBased: () => true, send: mockChannelSend }),
+        },
+      },
+    } as never);
+
+    expect(supabase.rpc).toHaveBeenCalledWith("create_team_with_members", expect.objectContaining({ p_tournament_id: tournamentId }));
+    expect(mockEditReply).toHaveBeenCalledWith({ content: expect.stringContaining(expected) });
+    expect(mockChannelSend).not.toHaveBeenCalled();
+  });
+
   it("should localize modal in French when tournament language is fr", async () => {
     const tournamentId = "tourney-fr";
     const mockShowModal = vi.fn().mockResolvedValue(undefined);

@@ -12,6 +12,8 @@ import {
   type ModalSubmitInteraction,
 } from 'discord.js';
 import {
+  CreateTeamWithMembersResultSchema,
+  REGISTRATION_CLOSED_SQL_MESSAGE,
   DISCORD_INDIVIDUAL_FIELDS_MAX_PLAYERS,
   TEAM_MEMBERS_MAX,
   TEAM_NAME_MAX_LENGTH,
@@ -32,6 +34,7 @@ import {
 import { supabase } from '../lib/supabase';
 import { tBot, getGuildLanguage, isBotLocale, type BotLocale } from '../i18n';
 import { logger } from '../utils/logger';
+import { parseRpcResult } from '../utils/rpcResult';
 import { resolveOrganization } from '../utils/tenant';
 import { assertChannelInGuild } from '../utils/discordChannel';
 import { truncateDiscordText } from '../utils/discordText';
@@ -898,14 +901,14 @@ export class RegistrationService {
         if (rpcErr.message?.includes('unique_captain_per_tournament') || rpcErr.code === '23505') {
           return interaction.editReply({ content: tBot(lang, 'registration.alreadyCaptain') });
         }
+        // AUTO-02 : les inscriptions ont pu fermer entre l'ouverture du modal et la soumission (revérifié sous verrou en SQL).
+        if (rpcErr.code === 'P0001' && rpcErr.message === REGISTRATION_CLOSED_SQL_MESSAGE) {
+          return interaction.editReply({ content: tBot(lang, 'registration.closed') });
+        }
         throw rpcErr;
       }
 
-      const team = (Array.isArray(createdTeamRows) ? createdTeamRows[0] : createdTeamRows) as
-        | { id: string; tournament_id: string; name: string; captain_discord_id: string }
-        | null
-        | undefined;
-      if (!team) throw new Error("Équipe non créée");
+      const team = parseRpcResult(CreateTeamWithMembersResultSchema, createdTeamRows, 'create_team_with_members');
 
       // Announce in registration channel (respects modules.announce_team_registered, templates.team_registered & SEC-01)
       const regChannelId = discordCfg.registration_channel_id;

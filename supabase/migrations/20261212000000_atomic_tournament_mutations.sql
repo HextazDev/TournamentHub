@@ -1,7 +1,9 @@
 -- Migration : Mutations multi-tables atomiques par RPC (#157)
--- 1. `create_team_with_members` (REG-06) : crée une équipe et ses membres dans une transaction unique (zéro équipe orpheline).
+-- 1. `create_team_with_members` (REG-06) : revérifie l'ouverture des inscriptions sous verrou (AUTO-02) puis crée une équipe
+--    et ses membres dans une transaction unique (zéro équipe orpheline).
 -- 2. `purge_absent_teams` (AUTO-03 / LCH-04) : supprime atomiquement les équipes non check-in absentes de `phase_teams`.
--- 3. `regenerate_round_robin_groups` (RR-01) : valide préconditions + appartenance phase AVANT toute suppression, puis régénère groupes, `phase_teams` et `matches` atomiquement.
+-- 3. `regenerate_round_robin_groups` (RR-01) : valide le contrat du payload (types, UUID, doublons), l'appartenance à la phase
+--    et l'absence de match commencé (SCR-09) AVANT toute suppression, puis régénère groupes, `phase_teams` et `matches` atomiquement.
 
 -- 1. REG-06 : Création atomique d'une équipe et de son roster (Discord)
 CREATE OR REPLACE FUNCTION public.create_team_with_members(
@@ -20,9 +22,31 @@ DECLARE
   v_team public.teams;
   v_trimmed_name VARCHAR(32);
   v_trimmed_captain VARCHAR(50);
+  v_tournament public.tournaments;
+  v_start TIMESTAMPTZ;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM public.tournaments AS t WHERE t.id = p_tournament_id) THEN
+  -- AUTO-02 : FOR SHARE bloque une fermeture concurrente (UPDATE du tournoi) sans sérialiser les inscriptions entre elles.
+  SELECT t.* INTO v_tournament
+  FROM public.tournaments AS t
+  WHERE t.id = p_tournament_id
+  FOR SHARE;
+
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'Tournament % not found', p_tournament_id USING ERRCODE = 'P0002';
+  END IF;
+
+  -- Miroir SQL de isTournamentRegistrationOpen (@hub/shared) : fail-closed.
+  v_start := COALESCE(v_tournament.start_at, v_tournament.start_date);
+  IF v_tournament.status NOT IN ('DRAFT', 'REGISTRATION')
+     OR v_tournament.is_registration_open IS NOT TRUE
+     OR (
+       COALESCE(v_tournament.automation_settings->>'registration_mode', 'AUTO') <> 'MANUAL'
+       AND (
+         (v_tournament.checkin_start_at IS NOT NULL AND now() >= v_tournament.checkin_start_at)
+         OR (v_start IS NOT NULL AND now() >= v_start)
+       )
+     ) THEN
+    RAISE EXCEPTION 'REGISTRATION_CLOSED' USING ERRCODE = 'P0001';
   END IF;
 
   v_trimmed_name := btrim(COALESCE(p_name, ''));
@@ -37,6 +61,19 @@ BEGIN
 
   IF p_members IS NULL OR jsonb_typeof(p_members) <> 'array' OR jsonb_array_length(p_members) = 0 THEN
     RAISE EXCEPTION 'Members array must be non-empty' USING ERRCODE = '22023';
+  END IF;
+
+  -- Contrat du payload validé avant tout cast : une entrée mal formée lève 22023, jamais 22P02.
+  IF EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(p_members) AS elem
+    WHERE jsonb_typeof(elem) <> 'object'
+       OR jsonb_typeof(elem->'ingame_name') IS DISTINCT FROM 'string'
+       OR (elem ? 'is_captain' AND jsonb_typeof(elem->'is_captain') NOT IN ('boolean', 'null'))
+       OR (elem ? 'user_id' AND jsonb_typeof(elem->'user_id') NOT IN ('string', 'null'))
+       OR (elem ? 'friend_code' AND jsonb_typeof(elem->'friend_code') NOT IN ('string', 'null'))
+  ) THEN
+    RAISE EXCEPTION 'Invalid member specification' USING ERRCODE = '22023';
   END IF;
 
   INSERT INTO public.teams (tournament_id, name, captain_discord_id, is_checked_in)
@@ -143,6 +180,8 @@ DECLARE
   v_match_group_index INT;
   v_team1_id UUID;
   v_team2_id UUID;
+  v_uuid_regex CONSTANT TEXT := '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+  v_int_regex CONSTANT TEXT := '^-?[0-9]{1,9}$';
 BEGIN
   SELECT p.tournament_id INTO v_tournament_id
   FROM public.phases AS p
@@ -161,6 +200,18 @@ BEGIN
     RAISE EXCEPTION 'Matches payload must be a JSON array' USING ERRCODE = '22023';
   END IF;
 
+  -- SCR-09 (défense en profondeur) : jamais de régénération une fois un match réel commencé (même à 0-0).
+  IF EXISTS (
+    SELECT 1
+    FROM public.matches AS m
+    WHERE m.phase_id = p_phase_id
+      AND m.team1_id IS NOT NULL
+      AND m.team2_id IS NOT NULL
+      AND (COALESCE(m.status, 'PENDING') <> 'PENDING' OR COALESCE(m.team1_score, 0) > 0 OR COALESCE(m.team2_score, 0) > 0)
+  ) THEN
+    RAISE EXCEPTION 'Cannot regenerate groups: some matches have already started.' USING ERRCODE = 'P0001';
+  END IF;
+
   v_group_count := jsonb_array_length(p_groups);
 
   SELECT count(*)::INT INTO v_phase_team_count
@@ -175,9 +226,15 @@ BEGIN
   -- Valider chaque groupe et l'appartenance de toutes ses équipes à la phase AVANT toute suppression
   FOR v_group IN SELECT value FROM jsonb_array_elements(p_groups) LOOP
     IF jsonb_typeof(v_group) <> 'object'
-       OR NOT (v_group ? 'index')
-       OR NOT (v_group ? 'name')
-       OR jsonb_typeof(v_group->'team_ids') <> 'array' THEN
+       OR jsonb_typeof(v_group->'index') IS DISTINCT FROM 'number'
+       OR (v_group->>'index') !~ v_int_regex
+       OR jsonb_typeof(v_group->'name') IS DISTINCT FROM 'string'
+       OR jsonb_typeof(v_group->'team_ids') IS DISTINCT FROM 'array'
+       OR EXISTS (
+         SELECT 1
+         FROM jsonb_array_elements(v_group->'team_ids') AS tid
+         WHERE jsonb_typeof(tid) <> 'string' OR (tid #>> '{}') !~ v_uuid_regex
+       ) THEN
       RAISE EXCEPTION 'Invalid group specification' USING ERRCODE = '22023';
     END IF;
 
@@ -208,9 +265,32 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- Une équipe appartient à un seul groupe : aucun doublon intra- ou inter-groupes.
+  IF EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(p_groups) AS g, jsonb_array_elements_text(g->'team_ids') AS tid
+    GROUP BY tid::UUID
+    HAVING count(*) > 1
+  ) THEN
+    RAISE EXCEPTION 'A team cannot be assigned to more than one group' USING ERRCODE = '22023';
+  END IF;
+
   -- Valider chaque match AVANT toute suppression
   FOR v_match IN SELECT value FROM jsonb_array_elements(p_matches) LOOP
-    IF jsonb_typeof(v_match) <> 'object' THEN
+    IF jsonb_typeof(v_match) <> 'object'
+       OR jsonb_typeof(v_match->'group_index') IS DISTINCT FROM 'number'
+       OR (v_match->>'group_index') !~ v_int_regex
+       OR jsonb_typeof(v_match->'team1_id') IS DISTINCT FROM 'string'
+       OR (v_match->>'team1_id') !~ v_uuid_regex
+       OR (v_match ? 'team2_id' AND jsonb_typeof(v_match->'team2_id') <> 'null'
+           AND (jsonb_typeof(v_match->'team2_id') <> 'string' OR (v_match->>'team2_id') !~ v_uuid_regex))
+       OR jsonb_typeof(v_match->'round_number') IS DISTINCT FROM 'number'
+       OR (v_match->>'round_number') !~ v_int_regex
+       OR jsonb_typeof(v_match->'match_number') IS DISTINCT FROM 'number'
+       OR (v_match->>'match_number') !~ v_int_regex
+       OR (v_match ? 'status' AND (v_match->>'status') NOT IN ('PENDING', 'COMPLETED'))
+       OR (v_match ? 'team1_score' AND (jsonb_typeof(v_match->'team1_score') <> 'number' OR (v_match->>'team1_score') !~ v_int_regex))
+       OR (v_match ? 'team2_score' AND (jsonb_typeof(v_match->'team2_score') <> 'number' OR (v_match->>'team2_score') !~ v_int_regex)) THEN
       RAISE EXCEPTION 'Invalid match specification' USING ERRCODE = '22023';
     END IF;
 

@@ -114,6 +114,30 @@ describe("ScoreService.handleButton - SCR-05 idempotence valider / contester", (
     expect(LeaderboardService.calculateGroupStandings).toHaveBeenCalledTimes(1);
   });
 
+  it("SCR-07: échec de progression après validation ➜ score COMPLETED conservé, capitaine averti en éphémère, aucune exception", async () => {
+    const fake = seed("WAITING_VALIDATION");
+    const interaction = buttonInteraction("val");
+    progressSpy.mockRejectedValueOnce(Object.assign(new Error("could not serialize access"), { code: "40001" }));
+
+    await ScoreService.handleButton(interaction as never);
+
+    expect(matchStatus(fake)).toBe("COMPLETED");
+    expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
+    expect(interaction.followUp).toHaveBeenCalledWith({
+      content: expect.stringContaining("placement au match suivant a échoué"),
+      ephemeral: true,
+    });
+  });
+
+  it("SCR-07: progression réussie ➜ aucun avertissement de progression", async () => {
+    seed("WAITING_VALIDATION");
+    const interaction = buttonInteraction("val");
+
+    await ScoreService.handleButton(interaction as never);
+
+    expect(interaction.followUp).not.toHaveBeenCalled();
+  });
+
   it("TST-01 (#104): FakeSupabase rejette toute colonne inexistante sur matches (PGRST204)", async () => {
     const fake = seed("WAITING_VALIDATION");
     const { error } = await fake.from("matches").update({ status: "COMPLETED", winner_id: "team-a" }).eq("id", "match-1");

@@ -3,7 +3,10 @@ import { FakeSupabase } from "./helpers/fakeSupabase";
 
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
-const progressTeams = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
+// Progression vue par PlayerRouter : `progressTeamsAfterScore` (SCR-07), qui ne lève jamais.
+const progressTeams = vi.hoisted(() =>
+  vi.fn(async (..._args: unknown[]): Promise<"PROGRESSED" | "BRACKET_PROGRESSION_FAILED"> => "PROGRESSED"),
+);
 const removePresence = vi.hoisted(() =>
   vi.fn(async (..._args: unknown[]) => ({ status: "done", nickname: "applied", role: "applied" })),
 );
@@ -27,7 +30,7 @@ vi.mock("../lib/supabase", () => ({
 }));
 vi.mock("../utils/logger", () => ({ logger: log }));
 vi.mock("../services/ScoreService", () => ({
-  ScoreService: { progressTeams },
+  ScoreService: { progressTeamsAfterScore: progressTeams },
 }));
 vi.mock("../services/LeaderboardService", () => ({
   LeaderboardService: { calculateGroupStandings: vi.fn(async () => undefined) },
@@ -518,6 +521,27 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     expect(progressTeams).toHaveBeenCalledTimes(1);
     expect(progressTeams.mock.calls[0]?.[2]).toBe(TEAM_1);
     expect(progressTeams.mock.calls[0]?.[3]).toBe(TEAM_2);
+    expect(res.body).not.toHaveProperty("progressionWarning");
+  });
+
+  it("SCR-07: progression en échec après validation ➜ 200 + progressionWarning, match COMPLETED conservé", async () => {
+    db.current!.tables.tournaments![0]!.status = "ACTIVE";
+    progressTeams.mockResolvedValueOnce("BRACKET_PROGRESSION_FAILED");
+    await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "cap-1" },
+      body: { team1_score: 2, team2_score: 0 },
+    });
+    const res = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "cap-2" },
+      body: { team1_score: 2, team2_score: 0 },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ progressionWarning: "BRACKET_PROGRESSION_FAILED" });
+    expect(db.current!.tables.matches?.find((m) => m.id === MATCH_1)?.status).toBe("COMPLETED");
   });
 
   it("SCR-12: le capitaine adverse conteste ➜ CONTESTED, sans progression ; le déclarant et un tiers sont refusés", async () => {

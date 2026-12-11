@@ -10,10 +10,12 @@ import {
 import { supabase } from "../lib/supabase";
 import { tBot, getGuildLanguage } from "../i18n";
 import { logger } from "../utils/logger";
+import { parseRpcResult } from "../utils/rpcResult";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
 import { assertChannelInGuild } from "../utils/discordChannel";
 import { IntegrationBus } from "./IntegrationBus";
 import {
+  PurgeAbsentTeamsResultSchema,
   readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   renderAnnouncementTemplate,
@@ -480,12 +482,11 @@ export class SchedulerService {
       return;
     }
 
-    const row = (Array.isArray(data) ? data[0] : data) as
-      | { purged_count?: number | null; skipped_placed_count?: number | null }
-      | null
-      | undefined;
-    const purgedCount = Number(row?.purged_count ?? 0);
-    const skippedPlacedCount = Number(row?.skipped_placed_count ?? 0);
+    const { purged_count: purgedCount, skipped_placed_count: skippedPlacedCount } = parseRpcResult(
+      PurgeAbsentTeamsResultSchema,
+      data,
+      "purge_absent_teams",
+    );
 
     if (skippedPlacedCount > 0) {
       logger.warn(

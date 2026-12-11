@@ -6,7 +6,7 @@ import type { AdminCheck } from "../middleware/auth";
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
 const tenant = vi.hoisted(() => ({ allowed: true }));
 
-const rpc = vi.hoisted(() => ({ calls: [] as { name: string; args: Record<string, unknown> }[] }));
+const rpc = vi.hoisted(() => ({ calls: [] as { name: string; args: Record<string, unknown> }[], failAssign: false }));
 
 vi.mock("../lib/supabase", () => ({
   supabase: {
@@ -17,6 +17,7 @@ vi.mock("../lib/supabase", () => ({
     // assign_team_to_match (SCR-07) : place l'équipe dans le premier slot libre du match cible.
     rpc: async (name: string, args: Record<string, unknown>) => {
       rpc.calls.push({ name, args });
+      if (rpc.failAssign) return { data: null, error: { code: "40001", message: "could not serialize access" } };
       const target = db.current?.tables.matches?.find((m) => m.id === args.p_target_match_id);
       if (!target) return { data: [], error: null };
       if (!target.team1_id) target.team1_id = args.p_team_id;
@@ -89,6 +90,7 @@ describe("PUT /:id/force-score — classement des poules (#51)", () => {
   beforeEach(() => {
     tenant.allowed = true;
     rpc.calls = [];
+    rpc.failAssign = false;
   });
 
   it("LB-06: score forcé sur un match de poule ➜ phase_teams recalculé (Discord = web)", async () => {
@@ -115,6 +117,7 @@ describe("PUT /:id/force-score — forfait déclaré par un TO (#77)", () => {
   beforeEach(() => {
     tenant.allowed = true;
     rpc.calls = [];
+    rpc.failAssign = false;
   });
 
   it("SCR-10: forfait 3-0 ➜ match enregistré FF, forfait exclusif appliqué au perdant (LB-05)", async () => {
@@ -163,6 +166,26 @@ describe("PUT /:id/force-score — forfait déclaré par un TO (#77)", () => {
     expect(rpc.calls).toEqual([
       { name: "assign_team_to_match", args: { p_target_match_id: "match-2", p_team_id: "A" } },
     ]);
+    expect(fake.tables.matches?.find((m) => m.id === "match-2")).toMatchObject({ team1_id: "A", team2_id: "C" });
+    expect(res.body).not.toHaveProperty("progressionWarning");
+  });
+
+  it("SCR-07: échec de la RPC assign_team_to_match ➜ 200 + progressionWarning, score conservé, match suivant intact", async () => {
+    const fake = seedEliminationPhase();
+    rpc.failAssign = true;
+
+    const res = await forceScore(2, 0, "COMPLETED");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ progressionWarning: "BRACKET_PROGRESSION_FAILED" });
+    expect(statusOf(fake, "match-1")).toBe("COMPLETED");
+    expect(fake.tables.matches?.find((m) => m.id === "match-2")).toMatchObject({ team1_id: null, team2_id: "C" });
+
+    // Reprise documentée (SCR-07) : re-forcer le score rejoue la progression une fois la RPC rétablie.
+    rpc.failAssign = false;
+    const retry = await forceScore(2, 0, "COMPLETED");
+    expect(retry.status).toBe(200);
+    expect(retry.body).not.toHaveProperty("progressionWarning");
     expect(fake.tables.matches?.find((m) => m.id === "match-2")).toMatchObject({ team1_id: "A", team2_id: "C" });
   });
 

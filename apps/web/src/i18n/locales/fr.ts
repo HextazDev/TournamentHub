@@ -610,6 +610,7 @@ export const fr = {
     resultHeader: "Résultat",
     byeExempt: "BYE (Exempt)",
     updateError: "Impossible de mettre à jour le match.",
+    progressionWarning: "Score enregistré, mais le placement au match suivant a échoué. Re-forcez ce score pour relancer la progression.",
     updateSuccess: "Match mis à jour avec succès !",
     waitingValidationStatus: "En attente de validation",
     manualAdvanceBanner: "Progression manuelle activée : validez l'avancement des équipes vers la ronde suivante lorsque vous êtes prêt.",

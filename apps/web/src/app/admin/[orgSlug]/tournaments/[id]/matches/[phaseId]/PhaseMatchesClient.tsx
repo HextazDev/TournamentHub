@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { botApiFetch } from '@/utils/api';
-import { formatRoundName, getPhaseCompletionState, type AutomationBracketProgression } from "@hub/shared";
+import { BRACKET_PROGRESSION_FAILED, formatRoundName, getPhaseCompletionState, type AutomationBracketProgression } from "@hub/shared";
 
 import { useRouter } from "next/navigation";
 import { Search, Trophy, Check, X, CalendarDays, Loader2, ArrowLeft, Users, AlertCircle, FastForward } from "lucide-react";
@@ -97,8 +97,14 @@ export function PhaseMatchesClient({
         body: JSON.stringify(finalData)
       });
       if (!res.ok) throw new Error("API Error");
+      const data = (await res.json().catch(() => ({}))) as { progressionWarning?: string };
       setSelectedMatch(null);
-      toast.success(t("adminMatches.updateSuccess"));
+      // SCR-07 : score enregistré, mais placement au match suivant à rejouer (re-forcer le score).
+      if (data.progressionWarning === BRACKET_PROGRESSION_FAILED) {
+        toast.warning(t("adminMatches.progressionWarning"));
+      } else {
+        toast.success(t("adminMatches.updateSuccess"));
+      }
       router.refresh();
     } catch (err) {
       console.error(err);

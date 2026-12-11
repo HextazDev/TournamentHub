@@ -1,20 +1,21 @@
+import {
+  RegeneratedGroupRowsSchema,
+  SeededPhaseTeamRowsSchema,
+  type SeededPhaseTeamRow,
+} from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import { DomainError } from "../utils/serverError";
 import { logger } from "../utils/logger";
+import { parseRpcResult } from "../utils/rpcResult";
 import { LeaderboardService } from "./LeaderboardService";
 
-interface SeededPhaseTeam {
-  team_id: string;
-  seed: number | null;
-}
-
-interface RoundRobinGroupSpec {
+export interface RoundRobinGroupSpec {
   index: number;
   name: string;
   team_ids: string[];
 }
 
-interface RoundRobinMatchSpec {
+export interface RoundRobinMatchSpec {
   group_index: number;
   team1_id: string;
   team2_id: string | null;
@@ -25,17 +26,11 @@ interface RoundRobinMatchSpec {
   team2_score: number;
 }
 
-interface RegeneratedGroupRow {
-  group_id: string;
-  group_name: string;
-  group_index: number;
-}
-
 /**
  * Plan pur (sans I/O) : répartition serpentin (RR-03) et calendrier Berger avec slots BYE (RR-02).
  */
 export function buildRoundRobinPlan(
-  teams: readonly SeededPhaseTeam[],
+  teams: readonly SeededPhaseTeamRow[],
   groupCount: number,
 ): { groups: RoundRobinGroupSpec[]; matches: RoundRobinMatchSpec[] } {
   const groups: RoundRobinGroupSpec[] = Array.from({ length: groupCount }, (_, idx) => ({
@@ -126,7 +121,7 @@ export class RoundRobinGeneratorService {
       .order("seed", { ascending: true });
 
     if (seedError) throw seedError;
-    const teams: SeededPhaseTeam[] = (seededRows ?? []) as SeededPhaseTeam[];
+    const teams = parseRpcResult(SeededPhaseTeamRowsSchema, seededRows ?? [], "phase_teams");
 
     // RR-01 : valider toutes les préconditions AVANT toute mutation en base
     if (teams.length < groupCount) {
@@ -153,7 +148,7 @@ export class RoundRobinGeneratorService {
     }
 
     const teamCountByIndex = new Map<number, number>(groups.map((g) => [g.index, g.team_ids.length]));
-    const regenerated = (Array.isArray(createdGroups) ? createdGroups : []) as RegeneratedGroupRow[];
+    const regenerated = parseRpcResult(RegeneratedGroupRowsSchema, createdGroups, "regenerate_round_robin_groups");
 
     // Recalculate standings for all groups (handles BYE wins)
     for (const g of regenerated) {
