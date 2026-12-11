@@ -583,6 +583,31 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
         tBot("fr", "score.progressionFailedNotice", { matchNumber: 1, toPing: "<@&role-to>" }),
       );
     });
+
+    it("SCR-07: followUp éphémère en échec (interaction expirée) ➜ journalisé, handleButton ne lève pas, score et alerte TO conservés", async () => {
+      const fake = seedDatabase("WAITING_VALIDATION", { team1_score: 2, team2_score: 1, reported_by_team_id: "team-a" });
+      fake.rpcHandler = () => ({ data: null, error: rpcError });
+      const followUpError = new Error("Unknown interaction");
+      const interaction = {
+        customId: "btn_score_val_match-1_team-b",
+        user: { id: "captain-b" },
+        guildId: "guild-1",
+        deferUpdate: vi.fn().mockResolvedValue(undefined),
+        followUp: vi.fn().mockRejectedValue(followUpError),
+        editReply: vi.fn().mockResolvedValue(undefined),
+        message: { embeds: [{ title: "⏳ Score en attente de validation", description: "Alpha 2 - 1 Bravo" }] },
+        channel: { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) },
+        client: {},
+      };
+
+      await expect(ScoreService.handleButton(interaction as never)).resolves.toBeUndefined();
+
+      expect(fake.tables.matches![0]!.status).toBe("COMPLETED");
+      expect(interaction.channel.send).toHaveBeenCalledWith(
+        tBot("fr", "score.progressionFailedNotice", { matchNumber: 1, toPing: "<@&role-to>" }),
+      );
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("match-1"), followUpError);
+    });
   });
 });
 

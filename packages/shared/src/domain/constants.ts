@@ -147,6 +147,7 @@ export type InternalErrorCode = typeof INTERNAL_ERROR_CODE;
  * `BRACKET_PROGRESSION_FAILED` est renvoyé en avertissement (`progressionWarning`) : le score reste
  * enregistré et un TO relance la progression en re-forçant le score (RPC idempotente).
  */
+export const BRACKET_PROGRESSED = "PROGRESSED" as const;
 export const BRACKET_PROGRESSION_FAILED = "BRACKET_PROGRESSION_FAILED" as const;
-export const PROGRESSION_OUTCOMES = ["PROGRESSED", BRACKET_PROGRESSION_FAILED] as const;
+export const PROGRESSION_OUTCOMES = [BRACKET_PROGRESSED, BRACKET_PROGRESSION_FAILED] as const;
 export type ProgressionOutcome = (typeof PROGRESSION_OUTCOMES)[number];

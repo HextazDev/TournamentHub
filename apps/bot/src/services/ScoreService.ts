@@ -19,6 +19,7 @@ import { buildValidationPrompt, loadScopedActiveMatch, parseStrictScore } from "
 import { tBot, getGuildLanguage, resolveDiscordFallbackLocale, type BotLocale } from "../i18n";
 import { logger } from "../utils/logger";
 import {
+  BRACKET_PROGRESSED,
   BRACKET_PROGRESSION_FAILED,
   readTournamentAutomationSettings,
   readTournamentDiscordConfig,
@@ -475,7 +476,7 @@ export class ScoreService {
 
       // Auto-routing in bracket : en flux éphémère (/score), préférer le salon de match/phase résolu plutôt que le salon de commande.
       // SCR-07 (#179) : le score est déjà COMPLETED ; un échec de progression alerte les TO dans le salon et le capitaine en éphémère.
-      let progression: ProgressionOutcome = "PROGRESSED";
+      let progression: ProgressionOutcome = BRACKET_PROGRESSED;
       if (isEphemeralMessage) {
         if (publicTargetChannel) {
           progression = await PhaseAdvancementService.progressAfterScore(match, publicTargetChannel, winnerId, loserId, interaction.client);
@@ -486,7 +487,10 @@ export class ScoreService {
         progression = await PhaseAdvancementService.progressAfterScore(match, interaction.channel as TextChannel, winnerId, loserId, interaction.client);
       }
       if (progression === BRACKET_PROGRESSION_FAILED) {
-        await interaction.followUp({ content: tBot(lang, "score.progressionFailedEphemeral"), ephemeral: true });
+        // Le score est enregistré et les TO déjà alertés : un followUp perdu (interaction expirée) ne doit pas faire croire à un échec.
+        await interaction.followUp({ content: tBot(lang, "score.progressionFailedEphemeral"), ephemeral: true }).catch((err: unknown) => {
+          logger.warn(`[ScoreService] Échec de l'avertissement éphémère de progression bloquée pour le match ${matchId}:`, err);
+        });
       }
     }
   }

@@ -7,6 +7,7 @@ import { MatchAnnouncementService, type MatchChannelRef } from "./MatchAnnouncem
 import { tBot, getGuildLanguage, getPhaseLanguage } from "../i18n";
 import { logger } from "../utils/logger";
 import {
+  BRACKET_PROGRESSED,
   BRACKET_PROGRESSION_FAILED,
   isFinishedMatchStatus,
   isSyntheticDiscordId,
@@ -14,7 +15,7 @@ import {
   type PhaseSettings,
   type ProgressionOutcome,
 } from "@hub/shared";
-import { resolveActiveDiscordGuild, resolveOrganization } from "../utils/tenant";
+import { resolveActiveDiscordGuild } from "../utils/tenant";
 import { DomainError } from "../utils/serverError";
 
 
@@ -257,7 +258,7 @@ export class PhaseAdvancementService {
   ): Promise<ProgressionOutcome> {
     try {
       await this.progressTeams(match, channel, winnerId, loserId, discordClient, options);
-      return "PROGRESSED";
+      return BRACKET_PROGRESSED;
     } catch (error: unknown) {
       logger.error(`[PhaseAdvancementService] Score du match ${match.id} enregistré mais progression du bracket en échec :`, error);
       await MatchAnnouncementService.announceProgressionFailure(match, channel, discordClient, options.expectedGuildId).catch((err: unknown) => {
@@ -497,15 +498,9 @@ export class PhaseAdvancementService {
 
       const targetChannel = await getTargetChannel();
       if (targetChannel) {
-        const lang = await getPhaseLanguage(targetChannel.guildId, match.phase_id);
-        const org = await resolveOrganization(targetChannel.guildId);
-        const toRoleId = typeof org?.discordConfig?.to_role_id === "string" ? org.discordConfig.to_role_id : null;
-        const toPing = toRoleId ? `<@&${toRoleId}>` : tBot(lang, 'score.toFallback');
-        await targetChannel
-          .send(tBot(lang, 'score.drawMatchNotice', { matchNumber: match.match_number || '?', toPing }))
-          .catch((err: unknown) => {
-            logger.warn(`[PhaseAdvancementService] Échec d'annonce de match nul pour ${match.id}:`, err);
-          });
+        await MatchAnnouncementService.announceDrawMatch(match, targetChannel).catch((err: unknown) => {
+          logger.warn(`[PhaseAdvancementService] Échec d'annonce de match nul pour ${match.id}:`, err);
+        });
       }
       return { assignedCount: 0, nextRoundGenerated: false };
     }

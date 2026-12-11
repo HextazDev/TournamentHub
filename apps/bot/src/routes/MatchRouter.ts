@@ -98,11 +98,12 @@ matchRouter.put("/:id/force-score", requireTournamentScope(tournamentFrom.match(
       expectedGuildId: activeGuildId,
     });
 
+    const progressionFailed = progression === BRACKET_PROGRESSION_FAILED;
     res.status(200).json({
-      message: "Score forced and bracket updated",
+      message: progressionFailed ? "Score forced; bracket progression failed" : "Score forced and bracket updated",
       match: updatedMatch,
       integrationWarnings,
-      ...(progression === BRACKET_PROGRESSION_FAILED ? { progressionWarning: BRACKET_PROGRESSION_FAILED } : {}),
+      ...(progressionFailed ? { progressionWarning: BRACKET_PROGRESSION_FAILED } : {}),
     });
   } catch (error: unknown) {
     sendServerError(res, error, "MatchRouter.forceScore");

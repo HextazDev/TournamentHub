@@ -239,7 +239,14 @@ export class MatchAnnouncementService {
   }
 
   /**
-   * SCR-07 (#179) : alerte TO « progression bloquée » (même ping que `score.drawMatchNotice`, SCR-06).
+   * SCR-06 : alerte TO « MATCH NUL » en élimination, l'arbitrage manuel est requis.
+   */
+  public static async announceDrawMatch(match: MatchChannelRef & { match_number?: number | null }, channel: TextChannel): Promise<void> {
+    await this.sendTournamentOrganizerAlert(channel, match, "score.drawMatchNotice");
+  }
+
+  /**
+   * SCR-07 (#179) : alerte TO « progression bloquée » (même ping que l'alerte MATCH NUL, SCR-06).
    * Salon explicite, sinon salon du match/groupe/phase borné à `expectedGuildId` ; aucune alerte sans serveur actif (SEC-26).
    */
   public static async announceProgressionFailure(
@@ -251,11 +258,19 @@ export class MatchAnnouncementService {
     const targetChannel =
       channel ?? (expectedGuildId ? await this.resolveMatchChannel(match, discordClient, { expectedGuildId }) : undefined);
     if (!targetChannel) return;
+    await this.sendTournamentOrganizerAlert(targetChannel, match, "score.progressionFailedNotice");
+  }
 
-    const lang = await getPhaseLanguage(targetChannel.guildId, match.phase_id);
-    const org = await resolveOrganization(targetChannel.guildId);
+  /** Alerte pingant le rôle TO de l'organisation (repli textuel sans rôle configuré), dans la langue de la phase. */
+  private static async sendTournamentOrganizerAlert(
+    channel: TextChannel,
+    match: MatchChannelRef & { match_number?: number | null },
+    key: "score.drawMatchNotice" | "score.progressionFailedNotice",
+  ): Promise<void> {
+    const lang = await getPhaseLanguage(channel.guildId, match.phase_id);
+    const org = await resolveOrganization(channel.guildId);
     const toRoleId = typeof org?.discordConfig?.to_role_id === "string" ? org.discordConfig.to_role_id : null;
     const toPing = toRoleId ? `<@&${toRoleId}>` : tBot(lang, "score.toFallback");
-    await targetChannel.send(tBot(lang, "score.progressionFailedNotice", { matchNumber: match.match_number || "?", toPing }));
+    await channel.send(tBot(lang, key, { matchNumber: match.match_number || "?", toPing }));
   }
 }

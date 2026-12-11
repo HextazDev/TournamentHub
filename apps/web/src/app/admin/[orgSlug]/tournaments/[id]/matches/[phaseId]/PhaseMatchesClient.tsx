@@ -3,9 +3,9 @@
 import { useState } from "react";
 import { botApiFetch } from '@/utils/api';
 import {
-  BRACKET_PROGRESSION_FAILED,
   formatRoundName,
   getPhaseCompletionState,
+  hasProgressionWarning,
   type AutomationBracketProgression,
 } from "@hub/shared";
 
@@ -103,9 +103,9 @@ export function PhaseMatchesClient({
       });
       if (!res.ok) throw new Error("API Error");
       // SCR-07 (#179) : score enregistré mais passage au tour suivant en échec ➜ avertissement, pas un succès.
-      const payload = (await res.json()) as { progressionWarning?: string };
+      const progressionFailed = hasProgressionWarning(await res.json().catch(() => null));
       setSelectedMatch(null);
-      if (payload.progressionWarning === BRACKET_PROGRESSION_FAILED) {
+      if (progressionFailed) {
         toast.warning(t("adminMatches.progressionWarning"));
       } else {
         toast.success(t("adminMatches.updateSuccess"));

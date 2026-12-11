@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { FakeSupabase } from "./helpers/fakeSupabase";
 import { callRoute } from "./helpers/route";
+import { hasProgressionWarning } from "@hub/shared";
 import type { AdminCheck } from "../middleware/auth";
 
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
@@ -321,7 +322,12 @@ describe("PUT /:id/force-score — échec de progression après persistance (SCR
     const res = await forceScore(2, 0);
 
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ progressionWarning: "BRACKET_PROGRESSION_FAILED", match: { id: "match-1", status: "COMPLETED" } });
+    expect(res.body).toMatchObject({
+      message: "Score forced; bracket progression failed",
+      progressionWarning: "BRACKET_PROGRESSION_FAILED",
+      match: { id: "match-1", status: "COMPLETED" },
+    });
+    expect(hasProgressionWarning(res.body)).toBe(true);
     expect(statusOf(fake, "match-1")).toBe("COMPLETED");
     expect(fake.tables.matches?.find((m) => m.id === "match-2")).toMatchObject({ team1_id: null, team2_id: "C" });
     const updatedIds = fake.writesTo("matches", "update").flatMap((w) => w.filters.flatMap((f) => (f.column === "id" && "value" in f ? [f.value] : [])));
@@ -338,6 +344,8 @@ describe("PUT /:id/force-score — échec de progression après persistance (SCR
 
     expect(res.status).toBe(200);
     expect(res.body).not.toHaveProperty("progressionWarning");
+    expect(res.body).toMatchObject({ message: "Score forced and bracket updated" });
+    expect(hasProgressionWarning(res.body)).toBe(false);
     expect(fake.tables.matches?.find((m) => m.id === "match-2")).toMatchObject({ team1_id: "A", team2_id: "C" });
   });
 });
