@@ -32,7 +32,6 @@ export const fr = {
     pendingCheckin: "En attente du checkin",
     presenceApplied: "Appliqué immédiatement (check-in désactivé)",
     subsHeader: "\n\n**Remplaçants:**\n",
-    technicalWarning: "\n\n⚠️ **Avertissement:** {count} joueur(s) n'ont pas pu être enregistrés suite à une erreur technique. Contactez un TO.",
     generalError: "❌ Une erreur est survenue: {message}",
     toggleUnauthorized: "❌ Tournoi introuvable ou accès non autorisé.",
     tournamentIdFooter: "Tournoi ID : {id}",

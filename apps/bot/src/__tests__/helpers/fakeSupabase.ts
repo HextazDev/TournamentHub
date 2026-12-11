@@ -64,6 +64,7 @@ export interface QueryResult {
 export class FakeSupabase {
   public readonly writes: WriteLog[] = [];
   public readonly reads: ReadLog[] = [];
+  public readonly rpcCalls: Array<{ fnName: string; args: Record<string, unknown> }> = [];
   public readonly staleReads: Record<string, Row[]> = {};
   public readonly tableErrors: Record<string, { code: string; message: string }> = {};
   public rpcHandler?: (fnName: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }> | { data: unknown; error: unknown };
@@ -75,6 +76,7 @@ export class FakeSupabase {
   }
 
   public rpc(fnName: string, args: Record<string, unknown> = {}) {
+    this.rpcCalls.push({ fnName, args });
     if (this.rpcHandler) {
       return Promise.resolve(this.rpcHandler(fnName, args));
     }

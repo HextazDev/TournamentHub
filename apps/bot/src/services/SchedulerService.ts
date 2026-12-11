@@ -10,10 +10,12 @@ import {
 import { supabase } from "../lib/supabase";
 import { tBot, getGuildLanguage } from "../i18n";
 import { logger } from "../utils/logger";
+import { parseRpcResult } from "../utils/rpcResult";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
 import { assertChannelInGuild } from "../utils/discordChannel";
 import { IntegrationBus } from "./IntegrationBus";
 import {
+  PurgeAbsentTeamsResultSchema,
   readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   renderAnnouncementTemplate,
@@ -466,57 +468,34 @@ export class SchedulerService {
   }
 
   /**
-   * AUTO-03 (#21) : En mode `REQUIRED_AUTO`, purge les équipes n'ayant pas fait leur check-in à la clôture planifiée.
-   * Garde LCH-04 : les équipes déjà placées dans `phase_teams` sont épargnées pour ne jamais corrompre un arbre existant.
-   * Garde AUD-SEC-01 : le DELETE re-vérifie `tournament_id` et `is_checked_in IS NOT TRUE` pour éviter toute suppression
-   * d'une équipe validée entre la lecture et l'effacement (TOCTOU).
+   * AUTO-03 / LCH-04 (#21, #157) : En mode `REQUIRED_AUTO`, purge atomiquement via RPC SQL les équipes
+   * n'ayant pas fait leur check-in (`COALESCE(is_checked_in, false) = false`) et absentes de `phase_teams`,
+   * sous verrou `FOR UPDATE` sur le tournoi (statut `REGISTRATION` requis).
    */
   private static async purgeAbsentTeams(tournamentId: string): Promise<void> {
-    const { data: absentTeams, error: fetchErr } = await supabase
-      .from("teams")
-      .select("id")
-      .eq("tournament_id", tournamentId)
-      .not("is_checked_in", "is", true);
+    const { data, error } = await supabase.rpc("purge_absent_teams", {
+      p_tournament_id: tournamentId,
+    });
 
-    if (fetchErr) {
-      logger.error(`[Scheduler] Failed reading absent teams for tournament ${tournamentId}:`, fetchErr);
+    if (error) {
+      logger.error(`[Scheduler] Failed purging absent teams via RPC for tournament ${tournamentId}:`, error);
       return;
     }
 
-    const absentIds = ((absentTeams ?? []) as { id: string }[]).map((t) => t.id);
-    if (absentIds.length === 0) return;
+    const { purged_count: purgedCount, skipped_placed_count: skippedPlacedCount } = parseRpcResult(
+      PurgeAbsentTeamsResultSchema,
+      data,
+      "purge_absent_teams",
+    );
 
-    const { data: placedRows, error: placedErr } = await supabase
-      .from("phase_teams")
-      .select("team_id")
-      .in("team_id", absentIds);
-
-    if (placedErr) {
-      logger.error(`[Scheduler] Failed checking phase_teams before absent purge for tournament ${tournamentId}:`, placedErr);
-      return;
-    }
-
-    const placedSet = new Set(((placedRows ?? []) as { team_id: string }[]).map((r) => r.team_id));
-    const purgeIds = absentIds.filter((id) => !placedSet.has(id));
-
-    if (placedSet.size > 0) {
+    if (skippedPlacedCount > 0) {
       logger.warn(
-        `[Scheduler] Skipped purging ${placedSet.size} absent team(s) already placed in phase_teams for tournament ${tournamentId}.`,
+        `[Scheduler] Skipped purging ${skippedPlacedCount} absent team(s) already placed in phase_teams for tournament ${tournamentId}.`,
       );
     }
-    if (purgeIds.length === 0) return;
-
-    const { error: deleteErr } = await supabase
-      .from("teams")
-      .delete()
-      .eq("tournament_id", tournamentId)
-      .not("is_checked_in", "is", true)
-      .in("id", purgeIds);
-    if (deleteErr) {
-      logger.error(`[Scheduler] Failed purging absent teams for tournament ${tournamentId}:`, deleteErr);
-      return;
+    if (purgedCount > 0) {
+      logger.info(`[Scheduler] Purged ${purgedCount} absent team(s) after check-in closure for tournament ${tournamentId}.`);
     }
-    logger.info(`[Scheduler] Purged ${purgeIds.length} absent team(s) after check-in closure for tournament ${tournamentId}.`);
   }
 
   /** Effet Discord de la fermeture du check-in, appelé par DiscordIntegrationPlugin.onCheckinClosed (CHK-01). */

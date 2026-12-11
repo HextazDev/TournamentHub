@@ -139,9 +139,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(db.current.tables.teams![0]!.is_checked_in).toBe(false);
   });
 
-  it("AUTO-03 / AUD-SEC-01: SchedulerService.handleCloseCheckin purge les absentes (false/null) non placées, protège contre TOCTOU et préserve les placées / kill-switch", async () => {
-    const TEAM_NULL = "55555555-5555-4555-8555-555555555554";
-    const TEAM_RACE = "55555555-5555-4555-8555-555555555555";
+  it("AUTO-03 / LCH-04: SchedulerService.handleCloseCheckin délègue la purge atomique à la RPC purge_absent_teams (kill-switch exclu)", async () => {
     db.current = new FakeSupabase({
       tournaments: [
         {
@@ -152,42 +150,43 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
           automation_settings: AUTOMATION_PRESET_AUTO,
         },
       ],
-      teams: [
-        { id: TEAM_1, tournament_id: T_A, name: "Checked", is_checked_in: true },
-        { id: TEAM_2, tournament_id: T_A, name: "AbsentUnplaced", is_checked_in: false },
-        { id: TEAM_3, tournament_id: T_A, name: "AbsentPlaced", is_checked_in: false },
-        { id: TEAM_NULL, tournament_id: T_A, name: "AbsentNull", is_checked_in: null },
-        // Simule une équipe lue comme absente (staleReads) mais check-in entre le SELECT et le DELETE
-        { id: TEAM_RACE, tournament_id: T_A, name: "CheckedInLate", is_checked_in: true },
-      ],
-      phase_teams: [
-        { phase_id: PHASE_A, team_id: TEAM_3, seed: 1 },
+      teams: [{ id: TEAM_2, tournament_id: T_A, name: "Absent", is_checked_in: false }],
+    });
+    // Sémantique SQL (épargne check-in, placées LCH-04, autre tournoi, statut ≠ REGISTRATION) prouvée par rls_access.sql.
+    db.current.rpcHandler = () => ({ data: [{ purged_count: 2, skipped_placed_count: 1 }], error: null });
+
+    // Kill switch manuel (purgeAbsent: false) n'appelle jamais la RPC
+    await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: false });
+    expect(db.current.rpcCalls).toHaveLength(0);
+
+    // Clôture automatique planifiée : un seul appel RPC, aucune suppression directe sur teams
+    await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: true });
+    expect(db.current.rpcCalls).toEqual([{ fnName: "purge_absent_teams", args: { p_tournament_id: T_A } }]);
+    expect(db.current.writesTo("teams", "delete")).toHaveLength(0);
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("Skipped purging 1 absent team(s)"));
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("Purged 2 absent team(s)"));
+  });
+
+  it("AUTO-03: un bilan purge_absent_teams hors contrat est journalisé en erreur, jamais lu comme « 0 purgée »", async () => {
+    db.current = new FakeSupabase({
+      tournaments: [
+        {
+          id: T_A,
+          organization_id: ORG_A,
+          status: "REGISTRATION",
+          checkin_mode: "ENABLED",
+          automation_settings: AUTOMATION_PRESET_AUTO,
+        },
       ],
     });
-    db.current.staleReads.teams = [
-      { id: TEAM_1, tournament_id: T_A, name: "Checked", is_checked_in: true },
-      { id: TEAM_2, tournament_id: T_A, name: "AbsentUnplaced", is_checked_in: false },
-      { id: TEAM_3, tournament_id: T_A, name: "AbsentPlaced", is_checked_in: false },
-      { id: TEAM_NULL, tournament_id: T_A, name: "AbsentNull", is_checked_in: null },
-      { id: TEAM_RACE, tournament_id: T_A, name: "CheckedInLate", is_checked_in: false },
-    ];
+    db.current.rpcHandler = () => ({ data: [{ purged_count: null }], error: null });
 
-    // Kill switch manuel (purgeAbsent: false) ne supprime rien
-    await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: false });
-    expect(db.current.tables.teams).toHaveLength(5);
-
-    // Clôture automatique planifiée (purgeAbsent: true) purge TEAM_2 et TEAM_NULL,
-    // mais garde TEAM_1, TEAM_3 (déjà placée) et TEAM_RACE (check-in concurrent protégé par le filtre DELETE)
-    await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: true });
-    expect(db.current.tables.teams?.map((t) => t.id)).toEqual([TEAM_1, TEAM_3, TEAM_RACE]);
-
-    const deleteWrite = db.current.writes.find((w) => w.table === "teams" && w.op === "delete");
-    expect(deleteWrite?.filters).toEqual(
-      expect.arrayContaining([
-        { column: "tournament_id", value: T_A },
-        { column: "is_checked_in", not: true },
-      ]),
+    await expect(SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: true })).resolves.toBeUndefined();
+    expect(log.error).toHaveBeenCalledWith(
+      "[Scheduler] Failed closing checkin:",
+      expect.objectContaining({ message: expect.stringContaining("purge_absent_teams") }),
     );
+    expect(log.info).not.toHaveBeenCalledWith(expect.stringContaining("Purged"));
   });
 
   it("AUTO-03 / LCH-05: LifecycleService.launchTournament lance sans check-in si automation_settings.checkin_mode = DISABLED, mais bloque en REQUIRED_MANUAL", async () => {

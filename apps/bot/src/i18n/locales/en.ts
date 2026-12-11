@@ -34,7 +34,6 @@ export const en: typeof fr = {
     pendingCheckin: "Pending check-in",
     presenceApplied: "Applied immediately (check-in disabled)",
     subsHeader: "\n\n**Substitutes:**\n",
-    technicalWarning: "\n\n⚠️ **Warning:** {count} player(s) could not be registered due to a technical error. Contact a TO.",
     generalError: "❌ An error occurred: {message}",
     toggleUnauthorized: "❌ Tournament not found or access denied.",
     tournamentIdFooter: "Tournament ID: {id}",
