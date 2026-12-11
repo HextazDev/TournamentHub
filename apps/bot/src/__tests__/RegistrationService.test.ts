@@ -5,6 +5,7 @@ import { RegistrationService } from "../services/RegistrationService";
 vi.mock("../lib/supabase", () => ({
   supabase: {
     from: vi.fn(),
+    rpc: vi.fn(),
   },
 }));
 
@@ -186,7 +187,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     vi.clearAllMocks();
   });
 
-  it("should perform a single batch insert for team members in finalizeRegistration", async () => {
+  it("REG-06: crée l'équipe et ses membres atomiquement via la RPC create_team_with_members", async () => {
     const tournamentId = "tourney-batch-test";
     const captainId = "captain-user-1";
 
@@ -214,13 +215,10 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     };
 
     const mockTeamMembersInsert = vi.fn().mockResolvedValue({ error: null });
-    const mockTeamsInsert = vi.fn().mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        single: vi.fn().mockResolvedValue({
-          data: { id: "team-uuid-1", name: "Team Alpha" },
-          error: null,
-        }),
-      }),
+    const mockTeamsInsert = vi.fn();
+    (supabase.rpc as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: [{ id: "team-uuid-1", tournament_id: tournamentId, name: "Team Alpha", captain_discord_id: captainId, is_checked_in: false }],
+      error: null,
     });
 
     const mockGuildOrgTables = (table: string, orgId: string, guildId: string, enabled = true) => {
@@ -247,7 +245,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
       return null;
     };
 
-    (supabase.from as any).mockImplementation((table: string) => {
+    (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
       const orgMock = mockGuildOrgTables(table, "org-1", "guild-1");
       if (orgMock) return orgMock;
       if (table === "tournaments") {
@@ -291,7 +289,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
       };
     });
 
-    await RegistrationService.handleInteraction(mockModalInteraction as any);
+    await RegistrationService.handleInteraction(mockModalInteraction as never);
     expect(mockModalReply).toHaveBeenCalledTimes(1);
 
     // 2. Click skip subs to trigger finalizeRegistration
@@ -312,31 +310,211 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
       },
     };
 
-    await RegistrationService.handleInteraction(mockButtonInteraction as any);
+    await RegistrationService.handleInteraction(mockButtonInteraction as never);
 
-    // Batch insert check (PERF-02): team_members.insert called exactly ONCE with all 4 players
-    expect(mockTeamMembersInsert).toHaveBeenCalledTimes(1);
-    const insertedMembers = mockTeamMembersInsert.mock.calls[0]?.[0];
-    expect(insertedMembers).toHaveLength(4);
-    expect(insertedMembers[0]).toEqual({
-      team_id: "team-uuid-1",
-      user_id: captainId,
-      ingame_name: "Cap",
-      is_captain: true,
-      friend_code: "SW-1111-2222-3333",
-    });
-    expect(insertedMembers[1]).toEqual({
-      team_id: "team-uuid-1",
-      user_id: null,
-      ingame_name: "P2",
-      is_captain: false,
-      friend_code: "SW-2222-3333-4444",
+    // Atomic RPC check (REG-06): single transactional RPC call, zero direct table inserts
+    expect(mockTeamsInsert).not.toHaveBeenCalled();
+    expect(mockTeamMembersInsert).not.toHaveBeenCalled();
+    expect(supabase.rpc).toHaveBeenCalledTimes(1);
+    expect(supabase.rpc).toHaveBeenCalledWith("create_team_with_members", {
+      p_tournament_id: tournamentId,
+      p_name: "Team Alpha",
+      p_captain_discord_id: captainId,
+      p_is_checked_in: false,
+      p_members: [
+        { user_id: captainId, ingame_name: "Cap", is_captain: true, friend_code: "SW-1111-2222-3333" },
+        { user_id: null, ingame_name: "P2", is_captain: false, friend_code: "SW-2222-3333-4444" },
+        { user_id: null, ingame_name: "P3", is_captain: false, friend_code: "SW-3333-4444-5555" },
+        { user_id: null, ingame_name: "P4", is_captain: false, friend_code: "SW-4444-5555-6666" },
+      ],
     });
 
     // Check localized reply
     expect(mockEditReply).toHaveBeenCalledTimes(1);
     const replyArg = mockEditReply.mock.calls[0]?.[0];
     expect(replyArg?.embeds?.[0]?.title).toBe("✅ Registration Confirmed!");
+  });
+
+  it("REG-06: un échec de la RPC create_team_with_members annule l'inscription sans annonce Discord ni confirmation partielle", async () => {
+    const tournamentId = "tourney-reg06-fail";
+    const captainId = "captain-reg06-fail";
+    const mockChannelSend = vi.fn().mockResolvedValue(undefined);
+    const mockTeamsInsert = vi.fn();
+
+    (supabase.rpc as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: null,
+      error: { code: "23502", message: "null value in column ingame_name" },
+    });
+
+    (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: "org-1", external_id: "guild-1", enabled: true, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { id: "org-1", slug: "org-1", name: "Org", language: "fr" },
+            error: null,
+          }),
+        };
+      }
+      if (table === "tournaments") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: {
+              id: tournamentId,
+              organization_id: "org-1",
+              status: "REGISTRATION",
+              is_registration_open: true,
+              language: "fr",
+              participation_mode: "FFA",
+              team_size: null,
+              player_id_type: "NONE",
+              player_id_required: false,
+              discord_config: { registration_channel_id: "ch-reg-1" },
+            },
+            error: null,
+          }),
+        };
+      }
+      if (table === "teams") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockResolvedValue({ count: 0, error: null }),
+            }),
+          }),
+          insert: mockTeamsInsert,
+        };
+      }
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        single: vi.fn().mockResolvedValue({ data: null, error: null }),
+      };
+    });
+
+    const mockDeferReply = vi.fn().mockResolvedValue(undefined);
+    const mockEditReply = vi.fn().mockResolvedValue(undefined);
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: `modal_register_main_${tournamentId}`,
+      guildId: "guild-1",
+      user: { id: captainId },
+      fields: { getTextInputValue: () => "OrphanRisk" },
+      deferReply: mockDeferReply,
+      editReply: mockEditReply,
+      client: {
+        channels: {
+          fetch: vi.fn().mockResolvedValue({ id: "ch-reg-1", guildId: "guild-1", isTextBased: () => true, send: mockChannelSend }),
+        },
+      },
+    } as never);
+
+    expect(mockTeamsInsert).not.toHaveBeenCalled();
+    expect(supabase.rpc).toHaveBeenCalledWith("create_team_with_members", expect.objectContaining({ p_tournament_id: tournamentId }));
+    expect(mockChannelSend).not.toHaveBeenCalled();
+    expect(mockEditReply).toHaveBeenCalledWith({
+      content: expect.stringContaining("Une erreur est survenue"),
+    });
+  });
+
+  it("REG-03: mappe le code 23505 renvoyé par create_team_with_members sur le message alreadyCaptain", async () => {
+    const tournamentId = "tourney-reg03-dup";
+    const captainId = "captain-reg03-dup";
+
+    (supabase.rpc as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: null,
+      error: { code: "23505", message: 'duplicate key value violates unique constraint "unique_captain_per_tournament"' },
+    });
+
+    (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+      if (table === "organization_integrations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { organization_id: "org-1", external_id: "guild-1", enabled: true, config: {} },
+            error: null,
+          }),
+        };
+      }
+      if (table === "organizations") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { id: "org-1", slug: "org-1", name: "Org", language: "fr" },
+            error: null,
+          }),
+        };
+      }
+      if (table === "tournaments") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: {
+              id: tournamentId,
+              organization_id: "org-1",
+              status: "REGISTRATION",
+              is_registration_open: true,
+              language: "fr",
+              participation_mode: "FFA",
+              team_size: null,
+              player_id_type: "NONE",
+              player_id_required: false,
+              discord_config: {},
+            },
+            error: null,
+          }),
+        };
+      }
+      if (table === "teams") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              eq: vi.fn().mockResolvedValue({ count: 0, error: null }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        single: vi.fn().mockResolvedValue({ data: null, error: null }),
+      };
+    });
+
+    const mockDeferReply = vi.fn().mockResolvedValue(undefined);
+    const mockEditReply = vi.fn().mockResolvedValue(undefined);
+    await RegistrationService.handleInteraction({
+      isButton: () => false,
+      isModalSubmit: () => true,
+      customId: `modal_register_main_${tournamentId}`,
+      guildId: "guild-1",
+      user: { id: captainId },
+      fields: { getTextInputValue: () => "DupCap" },
+      deferReply: mockDeferReply,
+      editReply: mockEditReply,
+      client: { channels: { fetch: vi.fn().mockResolvedValue(null) } },
+    } as never);
+
+    expect(mockEditReply).toHaveBeenCalledWith({
+      content: expect.stringContaining("déjà capitaine"),
+    });
   });
 
   it("should localize modal in French when tournament language is fr", async () => {
@@ -502,7 +680,10 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
     const mockShowModal = vi.fn().mockResolvedValue(undefined);
     const mockDeferReply = vi.fn().mockResolvedValue(undefined);
     const mockEditReply = vi.fn().mockResolvedValue(undefined);
-    const mockTeamMembersInsert = vi.fn().mockResolvedValue({ error: null });
+    (supabase.rpc as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: [{ id: "ffa-team-1", tournament_id: tournamentId, name: "SoloKing", captain_discord_id: "u-ffa", is_checked_in: false }],
+      error: null,
+    });
 
     (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
       if (table === "organization_integrations") {
@@ -553,18 +734,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
               eq: vi.fn().mockResolvedValue({ count: 0, error: null }),
             }),
           }),
-          insert: vi.fn().mockReturnValue({
-            select: vi.fn().mockReturnValue({
-              single: vi.fn().mockResolvedValue({
-                data: { id: "ffa-team-1", tournament_id: tournamentId, name: "SoloKing", captain_discord_id: "u-ffa" },
-                error: null,
-              }),
-            }),
-          }),
         };
-      }
-      if (table === "team_members") {
-        return { insert: mockTeamMembersInsert };
       }
       return {
         select: vi.fn().mockReturnThis(),
@@ -596,16 +766,21 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
       client: { channels: { fetch: vi.fn().mockResolvedValue(null) } },
     } as never);
 
-    expect(mockTeamMembersInsert).toHaveBeenCalledTimes(1);
-    expect(mockTeamMembersInsert.mock.calls[0]?.[0]).toEqual([
-      {
-        team_id: "ffa-team-1",
-        user_id: "u-ffa",
-        ingame_name: "SoloKing",
-        is_captain: true,
-        friend_code: "",
-      },
-    ]);
+    expect(supabase.rpc).toHaveBeenCalledTimes(1);
+    expect(supabase.rpc).toHaveBeenCalledWith("create_team_with_members", {
+      p_tournament_id: tournamentId,
+      p_name: "SoloKing",
+      p_captain_discord_id: "u-ffa",
+      p_is_checked_in: false,
+      p_members: [
+        {
+          user_id: "u-ffa",
+          ingame_name: "SoloKing",
+          is_captain: true,
+          friend_code: "",
+        },
+      ],
+    });
     const embedFields = mockEditReply.mock.calls[0]?.[0]?.embeds?.[0]?.fields;
     expect(embedFields?.[0]?.value).toBe("Désactivé");
     expect(embedFields?.[1]?.value).toBe("Désactivé");

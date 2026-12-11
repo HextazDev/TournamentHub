@@ -84,6 +84,7 @@ const ORG_A = "org-a";
 const ORG_B = "org-b";
 const GUILD_A = "111111111111111111";
 const T_A = "11111111-1111-4111-8111-111111111111";
+const T_B = "11111111-1111-4111-8111-111111111112";
 const PHASE_A = "22222222-2222-4222-8222-222222222222";
 const MATCH_A = "33333333-3333-4333-8333-333333333333";
 const MATCH_NEXT = "44444444-4444-4444-8444-444444444444";
@@ -139,14 +140,21 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(db.current.tables.teams![0]!.is_checked_in).toBe(false);
   });
 
-  it("AUTO-03 / AUD-SEC-01: SchedulerService.handleCloseCheckin purge les absentes (false/null) non placées, protège contre TOCTOU et préserve les placées / kill-switch", async () => {
+  it("AUTO-03 / LCH-04: SchedulerService.handleCloseCheckin délègue la purge atomique à la RPC purge_absent_teams (épargne check-in, placées, autre tournoi et kill-switch)", async () => {
     const TEAM_NULL = "55555555-5555-4555-8555-555555555554";
-    const TEAM_RACE = "55555555-5555-4555-8555-555555555555";
+    const TEAM_OTHER = "55555555-5555-4555-8555-555555555555";
     db.current = new FakeSupabase({
       tournaments: [
         {
           id: T_A,
           organization_id: ORG_A,
+          status: "REGISTRATION",
+          checkin_mode: "ENABLED",
+          automation_settings: AUTOMATION_PRESET_AUTO,
+        },
+        {
+          id: T_B,
+          organization_id: ORG_B,
           status: "REGISTRATION",
           checkin_mode: "ENABLED",
           automation_settings: AUTOMATION_PRESET_AUTO,
@@ -157,37 +165,24 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
         { id: TEAM_2, tournament_id: T_A, name: "AbsentUnplaced", is_checked_in: false },
         { id: TEAM_3, tournament_id: T_A, name: "AbsentPlaced", is_checked_in: false },
         { id: TEAM_NULL, tournament_id: T_A, name: "AbsentNull", is_checked_in: null },
-        // Simule une équipe lue comme absente (staleReads) mais check-in entre le SELECT et le DELETE
-        { id: TEAM_RACE, tournament_id: T_A, name: "CheckedInLate", is_checked_in: true },
+        { id: TEAM_OTHER, tournament_id: T_B, name: "OtherTourneyAbsent", is_checked_in: false },
       ],
       phase_teams: [
         { phase_id: PHASE_A, team_id: TEAM_3, seed: 1 },
       ],
     });
-    db.current.staleReads.teams = [
-      { id: TEAM_1, tournament_id: T_A, name: "Checked", is_checked_in: true },
-      { id: TEAM_2, tournament_id: T_A, name: "AbsentUnplaced", is_checked_in: false },
-      { id: TEAM_3, tournament_id: T_A, name: "AbsentPlaced", is_checked_in: false },
-      { id: TEAM_NULL, tournament_id: T_A, name: "AbsentNull", is_checked_in: null },
-      { id: TEAM_RACE, tournament_id: T_A, name: "CheckedInLate", is_checked_in: false },
-    ];
 
-    // Kill switch manuel (purgeAbsent: false) ne supprime rien
+    // Kill switch manuel (purgeAbsent: false) n'appelle jamais la RPC et ne supprime rien
     await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: false });
     expect(db.current.tables.teams).toHaveLength(5);
+    expect(db.current.rpcCalls).toHaveLength(0);
 
-    // Clôture automatique planifiée (purgeAbsent: true) purge TEAM_2 et TEAM_NULL,
-    // mais garde TEAM_1, TEAM_3 (déjà placée) et TEAM_RACE (check-in concurrent protégé par le filtre DELETE)
+    // Clôture automatique planifiée (purgeAbsent: true) appelle purge_absent_teams atomiquement :
+    // purge TEAM_2 et TEAM_NULL, garde TEAM_1, TEAM_3 (déjà placée, LCH-04) et TEAM_OTHER (autre tournoi)
     await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: true });
-    expect(db.current.tables.teams?.map((t) => t.id)).toEqual([TEAM_1, TEAM_3, TEAM_RACE]);
-
-    const deleteWrite = db.current.writes.find((w) => w.table === "teams" && w.op === "delete");
-    expect(deleteWrite?.filters).toEqual(
-      expect.arrayContaining([
-        { column: "tournament_id", value: T_A },
-        { column: "is_checked_in", not: true },
-      ]),
-    );
+    expect(db.current.rpcCalls).toEqual([{ fnName: "purge_absent_teams", args: { p_tournament_id: T_A } }]);
+    expect(db.current.writesTo("teams", "delete")).toHaveLength(0);
+    expect(db.current.tables.teams?.map((t) => t.id)).toEqual([TEAM_1, TEAM_3, TEAM_OTHER]);
   });
 
   it("AUTO-03 / LCH-05: LifecycleService.launchTournament lance sans check-in si automation_settings.checkin_mode = DISABLED, mais bloque en REQUIRED_MANUAL", async () => {

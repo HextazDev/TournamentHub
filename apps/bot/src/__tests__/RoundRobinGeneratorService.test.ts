@@ -10,6 +10,10 @@ vi.mock("../lib/supabase", () => ({
       if (!db.current) throw new Error("FakeSupabase non initialisé");
       return db.current.from(table);
     },
+    rpc: (fnName: string, args?: Record<string, unknown>) => {
+      if (!db.current) throw new Error("FakeSupabase non initialisé");
+      return db.current.rpc(fnName, args);
+    },
   },
 }));
 
@@ -22,11 +26,14 @@ vi.mock("../services/LeaderboardService", () => ({
 import { RoundRobinGeneratorService } from "../services/RoundRobinGeneratorService";
 import { LeaderboardService } from "../services/LeaderboardService";
 
-function setupPhaseTeams(teams: { team_id: string; seed: number }[]) {
+function setupPhaseTeams(
+  teams: { team_id: string; seed: number }[],
+  extra?: { groups?: Record<string, unknown>[]; matches?: Record<string, unknown>[] },
+) {
   db.current = new FakeSupabase({
     phase_teams: teams.map(t => ({ phase_id: "phase-1", ...t })),
-    groups: [],
-    matches: [],
+    groups: extra?.groups ?? [],
+    matches: extra?.matches ?? [],
   });
   return db.current;
 }
@@ -36,18 +43,71 @@ describe("RoundRobinGeneratorService — Cas limites e-sport (RR-01 à RR-03, Be
     vi.clearAllMocks();
   });
 
-  describe("RR-01: Validation du nombre d'équipes vs groupes", () => {
-    it("rejette avec DomainError(400) s'il y a moins d'équipes que de groupes demandés", async () => {
-      setupPhaseTeams([
-        { team_id: "t1", seed: 1 },
-        { team_id: "t2", seed: 2 },
-      ]);
+  describe("RR-01: Validation du nombre d'équipes vs groupes & atomicité", () => {
+    it("RR-01: rejette avec DomainError(400) sans supprimer les groupes ni matchs existants si teams < groupCount", async () => {
+      const fake = setupPhaseTeams(
+        [
+          { team_id: "t1", seed: 1 },
+          { team_id: "t2", seed: 2 },
+        ],
+        {
+          groups: [{ id: "existing-g1", phase_id: "phase-1", name: "Groupe 1" }],
+          matches: [{ id: "existing-m1", phase_id: "phase-1", group_id: "existing-g1", team1_id: "t1", team2_id: "t2" }],
+        },
+      );
 
       await expect(RoundRobinGeneratorService.generateGroups("phase-1", 3)).rejects.toThrow(DomainError);
       await expect(RoundRobinGeneratorService.generateGroups("phase-1", 3)).rejects.toMatchObject({
         status: 400,
         message: expect.stringContaining("Cannot create 3 groups with only 2 teams"),
       });
+
+      // Les groupes et matchs existants doivent être strictement préservés (zéro perte de données)
+      expect(fake.tables.groups).toEqual([{ id: "existing-g1", phase_id: "phase-1", name: "Groupe 1" }]);
+      expect(fake.tables.matches).toHaveLength(1);
+      expect(fake.writesTo("groups", "delete")).toHaveLength(0);
+      expect(fake.rpcCalls).toHaveLength(0);
+    });
+
+    it("RR-01: rejette avec DomainError(400) sans toucher la base si groupCount < 1 ou non entier", async () => {
+      const fake = setupPhaseTeams(
+        [
+          { team_id: "t1", seed: 1 },
+          { team_id: "t2", seed: 2 },
+        ],
+        {
+          groups: [{ id: "existing-g1", phase_id: "phase-1", name: "Groupe 1" }],
+        },
+      );
+
+      await expect(RoundRobinGeneratorService.generateGroups("phase-1", 0)).rejects.toThrow(DomainError);
+      await expect(RoundRobinGeneratorService.generateGroups("phase-1", -2)).rejects.toThrow(DomainError);
+      await expect(RoundRobinGeneratorService.generateGroups("phase-1", 1.5)).rejects.toThrow(DomainError);
+
+      expect(fake.tables.groups).toEqual([{ id: "existing-g1", phase_id: "phase-1", name: "Groupe 1" }]);
+      expect(fake.rpcCalls).toHaveLength(0);
+    });
+
+    it("RR-01: délègue la régénération atomique à la RPC regenerate_round_robin_groups et préserve les groupes en cas d'erreur RPC", async () => {
+      const fake = setupPhaseTeams(
+        [
+          { team_id: "t1", seed: 1 },
+          { team_id: "t2", seed: 2 },
+        ],
+        {
+          groups: [{ id: "existing-g1", phase_id: "phase-1", name: "Ancien Groupe" }],
+        },
+      );
+      fake.rpcHandler = () => ({ data: null, error: { code: "P0001", message: "Concurrent team removal" } });
+
+      await expect(RoundRobinGeneratorService.generateGroups("phase-1", 1)).rejects.toMatchObject({
+        status: 400,
+        message: "Concurrent team removal",
+      });
+      expect(fake.rpcCalls).toHaveLength(1);
+      expect(fake.rpcCalls[0]?.fnName).toBe("regenerate_round_robin_groups");
+      expect(fake.tables.groups).toEqual([{ id: "existing-g1", phase_id: "phase-1", name: "Ancien Groupe" }]);
+      expect(LeaderboardService.calculateGroupStandings).not.toHaveBeenCalled();
     });
   });
 

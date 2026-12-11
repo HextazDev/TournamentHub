@@ -877,44 +877,35 @@ export class RegistrationService {
       const discordCfg = readTournamentDiscordConfig(tournament?.discord_config);
       const isCheckedIn = tournament ? readTournamentAutomationSettings(tournament).checkin_mode === 'DISABLED' : false;
 
-      const { data: team, error: teamErr } = await supabase
-        .from('teams')
-        .insert({
-          tournament_id: tournamentId,
-          name: cachedData.teamName,
-          captain_discord_id: interaction.user.id,
-          is_checked_in: isCheckedIn,
-        })
-        .select()
-        .single();
-
-      if (teamErr) {
-        if (teamErr.message?.includes('unique_captain_per_tournament') || teamErr.code === '23505') {
-          return interaction.editReply({ content: tBot(lang, 'registration.alreadyCaptain') });
-        }
-        throw teamErr;
-      }
-      if (!team) throw new Error("Équipe non créée");
-
-      // Batch insert team members (PERF-02)
+      // REG-06 : création atomique équipe + membres via RPC transactionnelle (zéro équipe orpheline)
       const allPlayers = [...cachedData.players, ...subs];
-      const membersToInsert = allPlayers.map((p, index) => ({
-        team_id: team.id,
+      const membersPayload = allPlayers.map((p, index) => ({
         user_id: index === 0 ? interaction.user.id : null,
         ingame_name: p.name,
         is_captain: index === 0,
         friend_code: p.fc,
       }));
 
-      const insertErrors: string[] = [];
-      const { error: batchErr } = await supabase
-        .from('team_members')
-        .insert(membersToInsert);
+      const { data: createdTeamRows, error: rpcErr } = await supabase.rpc('create_team_with_members', {
+        p_tournament_id: tournamentId,
+        p_name: cachedData.teamName,
+        p_captain_discord_id: interaction.user.id,
+        p_is_checked_in: isCheckedIn,
+        p_members: membersPayload,
+      });
 
-      if (batchErr) {
-        logger.error("Erreur lors de l'insertion par lot des joueurs:", batchErr);
-        insertErrors.push(batchErr.message);
+      if (rpcErr) {
+        if (rpcErr.message?.includes('unique_captain_per_tournament') || rpcErr.code === '23505') {
+          return interaction.editReply({ content: tBot(lang, 'registration.alreadyCaptain') });
+        }
+        throw rpcErr;
       }
+
+      const team = (Array.isArray(createdTeamRows) ? createdTeamRows[0] : createdTeamRows) as
+        | { id: string; tournament_id: string; name: string; captain_discord_id: string }
+        | null
+        | undefined;
+      if (!team) throw new Error("Équipe non créée");
 
       // Announce in registration channel (respects modules.announce_team_registered, templates.team_registered & SEC-01)
       const regChannelId = discordCfg.registration_channel_id;
@@ -971,10 +962,6 @@ export class RegistrationService {
         });
       }
 
-      const warningStr = insertErrors.length > 0
-        ? tBot(lang, 'registration.technicalWarning', { count: allPlayers.length })
-        : '';
-
       const nicknameStatus = !discordCfg.modules.rename_captain_nickname
         ? tBot(lang, 'registration.presenceDisabled')
         : isCheckedIn
@@ -989,7 +976,7 @@ export class RegistrationService {
       const descKey = cachedData.isFfa ? 'registration.ffaSuccessDesc' : 'registration.registrationSuccessDesc';
       const replyEmbed = {
         title: tBot(lang, 'registration.registrationSuccessTitle'),
-        description: `${tBot(lang, descKey, { teamName: sanitizeDiscordMentions(cachedData.teamName) })}${warningStr}`,
+        description: tBot(lang, descKey, { teamName: sanitizeDiscordMentions(cachedData.teamName) }),
         fields: [
           { name: tBot(lang, 'registration.nameChangeField'), value: nicknameStatus, inline: true },
           { name: tBot(lang, 'registration.captainRoleField'), value: roleStatus, inline: true },

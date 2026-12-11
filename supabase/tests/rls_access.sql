@@ -615,5 +615,226 @@ BEGIN
   END;
 END $$;
 
+-- #157 : RPC atomiques create_team_with_members, purge_absent_teams, regenerate_round_robin_groups
+DO $$
+DECLARE
+  v_tid UUID;
+  v_other_tid UUID;
+  v_pid UUID;
+  v_team_1 UUID;
+  v_team_2 UUID;
+  v_team_checked UUID;
+  v_team_absent_placed UUID;
+  v_team_absent_unplaced UUID;
+  v_team_absent_null UUID;
+  v_other_team UUID;
+  v_created_team public.teams;
+  v_purged INT;
+  v_skipped INT;
+  v_old_group_id UUID;
+BEGIN
+  -- SEC-07 : aucune des 3 nouvelles RPC n'est exécutable par anon ou authenticated
+  IF has_function_privilege('anon', 'public.create_team_with_members(uuid,varchar,varchar,boolean,jsonb)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.create_team_with_members(uuid,varchar,varchar,boolean,jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION '#157: create_team_with_members exécutable par anon ou authenticated';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.purge_absent_teams(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.purge_absent_teams(uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION '#157: purge_absent_teams exécutable par anon ou authenticated';
+  END IF;
+
+  IF has_function_privilege('anon', 'public.regenerate_round_robin_groups(uuid,jsonb,jsonb)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.regenerate_round_robin_groups(uuid,jsonb,jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION '#157: regenerate_round_robin_groups exécutable par anon ou authenticated';
+  END IF;
+
+  -- Fixtures dédiées #157
+  INSERT INTO tournaments (organization_id, name, status)
+  VALUES ('00000000-0000-0000-0000-000000000011', 'Atomic #157', 'REGISTRATION')
+  RETURNING id INTO v_tid;
+
+  INSERT INTO tournaments (organization_id, name, status)
+  VALUES ('00000000-0000-0000-0000-000000000011', 'Other #157', 'REGISTRATION')
+  RETURNING id INTO v_other_tid;
+
+  INSERT INTO phases (tournament_id, name, phase_order, format)
+  VALUES (v_tid, 'Poules #157', 1, 'ROUND_ROBIN')
+  RETURNING id INTO v_pid;
+
+  -- REG-06 : création atomique équipe + membres (nominal)
+  SELECT * INTO v_created_team
+  FROM public.create_team_with_members(
+    v_tid,
+    'Squad Atomique',
+    'cap-atomic-1',
+    TRUE,
+    jsonb_build_array(
+      jsonb_build_object('user_id', 'cap-atomic-1', 'ingame_name', 'Cap1', 'friend_code', 'SW-1111-2222-3333', 'is_captain', true),
+      jsonb_build_object('user_id', NULL, 'ingame_name', 'P2', 'friend_code', '', 'is_captain', false)
+    )
+  );
+  v_team_1 := v_created_team.id;
+
+  IF v_team_1 IS NULL OR v_created_team.is_checked_in <> TRUE THEN
+    RAISE EXCEPTION '#157 (REG-06): create_team_with_members n''a pas retourné l''équipe attendue';
+  END IF;
+  IF (SELECT count(*) FROM team_members WHERE team_id = v_team_1) <> 2 THEN
+    RAISE EXCEPTION '#157 (REG-06): create_team_with_members n''a pas inséré les 2 membres';
+  END IF;
+
+  -- REG-06 : échec d'insertion d'un membre (ingame_name NULL) ➜ rollback complet, zéro équipe orpheline
+  BEGIN
+    PERFORM * FROM public.create_team_with_members(
+      v_tid,
+      'Squad Orpheline',
+      'cap-orphan-1',
+      FALSE,
+      jsonb_build_array(
+        jsonb_build_object('user_id', 'cap-orphan-1', 'ingame_name', 'ValidCap', 'friend_code', '', 'is_captain', true),
+        jsonb_build_object('user_id', NULL, 'ingame_name', NULL, 'friend_code', '', 'is_captain', false)
+      )
+    );
+    RAISE EXCEPTION '#157 (REG-06): create_team_with_members a accepté un membre ingame_name NULL';
+  EXCEPTION WHEN not_null_violation THEN
+    NULL;
+  END;
+
+  IF EXISTS (SELECT 1 FROM teams WHERE tournament_id = v_tid AND captain_discord_id = 'cap-orphan-1') THEN
+    RAISE EXCEPTION '#157 (REG-06): équipe orpheline laissée après échec d''insertion de membre';
+  END IF;
+
+  -- REG-06 : tableau membres vide rejeté (22023) sans création d'équipe
+  BEGIN
+    PERFORM * FROM public.create_team_with_members(v_tid, 'Squad Vide', 'cap-empty-1', FALSE, '[]'::jsonb);
+    RAISE EXCEPTION '#157 (REG-06): create_team_with_members a accepté un tableau vide';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    NULL;
+  END;
+
+  -- REG-03 : doublon capitaine rejeté (23505)
+  BEGIN
+    PERFORM * FROM public.create_team_with_members(
+      v_tid,
+      'Squad Doublon',
+      'cap-atomic-1',
+      FALSE,
+      jsonb_build_array(jsonb_build_object('ingame_name', 'Cap1', 'friend_code', '', 'is_captain', true))
+    );
+    RAISE EXCEPTION '#157 (REG-03): doublon capitaine accepté par create_team_with_members';
+  EXCEPTION WHEN unique_violation THEN
+    NULL;
+  END;
+
+  -- AUTO-03 / LCH-04 : purge atomique des équipes absentes (épargne check-in, placées et autre tournoi)
+  INSERT INTO teams (tournament_id, name, captain_discord_id, is_checked_in)
+  VALUES (v_tid, 'CheckedIn', 'cap-chk-1', TRUE) RETURNING id INTO v_team_checked;
+  INSERT INTO teams (tournament_id, name, captain_discord_id, is_checked_in)
+  VALUES (v_tid, 'AbsentPlaced', 'cap-abs-placed', FALSE) RETURNING id INTO v_team_absent_placed;
+  INSERT INTO teams (tournament_id, name, captain_discord_id, is_checked_in)
+  VALUES (v_tid, 'AbsentUnplaced', 'cap-abs-unplaced', FALSE) RETURNING id INTO v_team_absent_unplaced;
+  INSERT INTO teams (tournament_id, name, captain_discord_id, is_checked_in)
+  VALUES (v_tid, 'AbsentNull', 'cap-abs-null', NULL) RETURNING id INTO v_team_absent_null;
+  INSERT INTO teams (tournament_id, name, captain_discord_id, is_checked_in)
+  VALUES (v_other_tid, 'OtherTourneyAbsent', 'cap-other-1', FALSE) RETURNING id INTO v_other_team;
+
+  INSERT INTO phase_teams (phase_id, team_id, seed) VALUES
+    (v_pid, v_team_1, 1),
+    (v_pid, v_team_absent_placed, 2);
+
+  SELECT p.purged_count, p.skipped_placed_count INTO v_purged, v_skipped
+  FROM public.purge_absent_teams(v_tid) AS p;
+
+  IF v_purged <> 2 OR v_skipped <> 1 THEN
+    RAISE EXCEPTION '#157 (AUTO-03): compteurs purge inattendus (purged=%, skipped=%)', v_purged, v_skipped;
+  END IF;
+  IF EXISTS (SELECT 1 FROM teams WHERE id IN (v_team_absent_unplaced, v_team_absent_null)) THEN
+    RAISE EXCEPTION '#157 (AUTO-03): équipes absentes non placées encore présentes';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM teams WHERE id = v_team_checked)
+     OR NOT EXISTS (SELECT 1 FROM teams WHERE id = v_team_absent_placed)
+     OR NOT EXISTS (SELECT 1 FROM teams WHERE id = v_other_team) THEN
+    RAISE EXCEPTION '#157 (AUTO-03/LCH-04): équipe check-in, placée ou d''un autre tournoi supprimée à tort';
+  END IF;
+
+  -- AUTO-03 : tournoi déjà lancé (ACTIVE) ➜ aucune purge (protection course launchTournament)
+  UPDATE tournaments SET status = 'ACTIVE' WHERE id = v_other_tid;
+  SELECT p.purged_count, p.skipped_placed_count INTO v_purged, v_skipped
+  FROM public.purge_absent_teams(v_other_tid) AS p;
+  IF v_purged <> 0 OR v_skipped <> 0 OR NOT EXISTS (SELECT 1 FROM teams WHERE id = v_other_team) THEN
+    RAISE EXCEPTION '#157 (AUTO-03): purge_absent_teams a purgé hors statut REGISTRATION';
+  END IF;
+
+  -- RR-01 : groupes existants préservés si la régénération demande plus de groupes que d'équipes
+  INSERT INTO groups (phase_id, name) VALUES (v_pid, 'Ancien Groupe') RETURNING id INTO v_old_group_id;
+
+  BEGIN
+    PERFORM * FROM public.regenerate_round_robin_groups(
+      v_pid,
+      jsonb_build_array(
+        jsonb_build_object('index', 1, 'name', 'Groupe 1', 'team_ids', jsonb_build_array(v_team_1::TEXT)),
+        jsonb_build_object('index', 2, 'name', 'Groupe 2', 'team_ids', jsonb_build_array(v_team_absent_placed::TEXT)),
+        jsonb_build_object('index', 3, 'name', 'Groupe 3', 'team_ids', '[]'::jsonb)
+      ),
+      '[]'::jsonb
+    );
+    RAISE EXCEPTION '#157 (RR-01): regenerate_round_robin_groups a accepté 3 groupes pour 2 équipes';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    NULL;
+  END;
+
+  IF NOT EXISTS (SELECT 1 FROM groups WHERE id = v_old_group_id) THEN
+    RAISE EXCEPTION '#157 (RR-01): ancien groupe supprimé malgré une validation échouée';
+  END IF;
+
+  -- RR-01 (sécurité multi-phase/multi-tournoi) : équipe étrangère à la phase rejetée AVANT suppression
+  BEGIN
+    PERFORM * FROM public.regenerate_round_robin_groups(
+      v_pid,
+      jsonb_build_array(
+        jsonb_build_object('index', 1, 'name', 'Groupe 1', 'team_ids', jsonb_build_array(v_team_1::TEXT, v_other_team::TEXT))
+      ),
+      '[]'::jsonb
+    );
+    RAISE EXCEPTION '#157 (RR-01): équipe étrangère à la phase acceptée';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    NULL;
+  END;
+
+  IF NOT EXISTS (SELECT 1 FROM groups WHERE id = v_old_group_id) THEN
+    RAISE EXCEPTION '#157 (RR-01): ancien groupe supprimé malgré une équipe étrangère';
+  END IF;
+
+  -- RR-01 (nominal) : remplacement atomique des groupes, affectations phase_teams et matchs
+  v_team_2 := v_team_absent_placed;
+  PERFORM * FROM public.regenerate_round_robin_groups(
+    v_pid,
+    jsonb_build_array(
+      jsonb_build_object('index', 1, 'name', 'Groupe 1', 'team_ids', jsonb_build_array(v_team_1::TEXT, v_team_2::TEXT))
+    ),
+    jsonb_build_array(
+      jsonb_build_object(
+        'group_index', 1,
+        'team1_id', v_team_1::TEXT,
+        'team2_id', v_team_2::TEXT,
+        'round_number', 1,
+        'match_number', 1,
+        'status', 'PENDING',
+        'team1_score', 0,
+        'team2_score', 0
+      )
+    )
+  );
+
+  IF EXISTS (SELECT 1 FROM groups WHERE id = v_old_group_id) THEN
+    RAISE EXCEPTION '#157 (RR-01): ancien groupe non remplacé lors d''une régénération valide';
+  END IF;
+  IF (SELECT count(*) FROM groups WHERE phase_id = v_pid) <> 1
+     OR (SELECT count(*) FROM phase_teams WHERE phase_id = v_pid AND group_name = 'Groupe 1' AND group_id IS NOT NULL) <> 2
+     OR (SELECT count(*) FROM matches WHERE phase_id = v_pid AND group_id IS NOT NULL) <> 1 THEN
+    RAISE EXCEPTION '#157 (RR-01): état post-régénération incohérent';
+  END IF;
+END $$;
+
 SELECT 'RLS OK' AS result;
 ROLLBACK;
