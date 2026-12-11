@@ -381,17 +381,17 @@ export class PhaseAdvancementService {
                 };
 
                 nextMatches.forEach(m => {
-                  const tA = (Array.isArray(m.teamA) ? m.teamA[0] : m.teamA) as { name?: string | null; captain_discord_id?: string | null } | null;
-                  const tB = (Array.isArray(m.teamB) ? m.teamB[0] : m.teamB) as { name?: string | null; captain_discord_id?: string | null } | null;
+                  const tA = Array.isArray(m.teamA) ? m.teamA[0] : m.teamA;
+                  const tB = Array.isArray(m.teamB) ? m.teamB[0] : m.teamB;
 
                   if (m.status === "BYE") {
                     const taName = tA?.name || unknownTeam;
-                    matchesList.push(tBot(lang, 'score.swissMatchBye', { number: m.match_number, name: taName }));
+                    matchesList.push(tBot(lang, 'score.swissMatchBye', { number: m.match_number ?? '–', name: taName }));
                     pushCaptainPing(tA?.captain_discord_id);
                   } else {
                     const taName = tA?.name || unknownTeam;
                     const tbName = tB?.name || unknownTeam;
-                    matchesList.push(tBot(lang, 'score.swissMatchVs', { number: m.match_number, name1: taName, name2: tbName }));
+                    matchesList.push(tBot(lang, 'score.swissMatchVs', { number: m.match_number ?? '–', name1: taName, name2: tbName }));
                     pushCaptainPing(tA?.captain_discord_id);
                     pushCaptainPing(tB?.captain_discord_id);
                   }
@@ -431,9 +431,9 @@ export class PhaseAdvancementService {
                   .setColor(0xFFD700);
 
                 const standingsText = standings.map((s, idx) => {
-                  const t = (Array.isArray(s.team) ? s.team[0] : s.team) as { name?: string | null } | null;
+                  const t = Array.isArray(s.team) ? s.team[0] : s.team;
                   const tName = t?.name || unknownTeam;
-                  return tBot(lang, 'score.swissStandingLine', { rank: idx + 1, name: tName, points: s.points, wins: s.wins, played: s.played });
+                  return tBot(lang, 'score.swissStandingLine', { rank: idx + 1, name: tName, points: s.points ?? 0, wins: s.wins ?? 0, played: s.played ?? 0 });
                 }).join("\n");
 
                 embed.addFields({ name: tBot(lang, 'score.swissStandingsField'), value: standingsText });

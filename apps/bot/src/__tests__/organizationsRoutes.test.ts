@@ -1012,3 +1012,37 @@ describe("SEC-08 (#102): lien de contact public https sur une organisation", () 
   });
 });
 
+
+describe("PUT /:orgId : mise à jour partielle du profil (#184, payload typé)", () => {
+  it("n'écrit que les champs fournis et recopie le logo dans icon_url", async () => {
+    const out = await callRoute(organizationRouter, {
+      method: "PUT",
+      path: `/${ORG_1}`,
+      headers: { "x-discord-user-id": "u-owner" },
+      body: { name: "Splatoon France", logo_url: "https://cdn.example.com/logo.png" },
+    });
+
+    expect(out.status).toBe(200);
+    const write = db.current!.writes.find((w) => w.table === "organizations" && w.op === "update");
+    expect(write?.payload).toEqual({
+      name: "Splatoon France",
+      logo_url: "https://cdn.example.com/logo.png",
+      icon_url: "https://cdn.example.com/logo.png",
+      updated_at: expect.any(String),
+    });
+    expect(db.current!.tables.organizations!.find((o) => o.id === ORG_1)).toMatchObject({ slug: "splatoon-fr", language: "fr" });
+  });
+
+  it("un lien d'invitation vide est effacé (NULL), un logo à null efface aussi icon_url", async () => {
+    const out = await callRoute(organizationRouter, {
+      method: "PUT",
+      path: `/${ORG_1}`,
+      headers: { "x-discord-user-id": "u-owner" },
+      body: { invite_url: "", logo_url: null },
+    });
+
+    expect(out.status).toBe(200);
+    const write = db.current!.writes.find((w) => w.table === "organizations" && w.op === "update");
+    expect(write?.payload).toEqual({ invite_url: null, logo_url: null, icon_url: null, updated_at: expect.any(String) });
+  });
+});

@@ -9,13 +9,13 @@ import { logger } from "../utils/logger";
 import { parseRpcResult } from "../utils/rpcResult";
 import { LeaderboardService } from "./LeaderboardService";
 
-export interface RoundRobinGroupSpec {
+export type RoundRobinGroupSpec = {
   index: number;
   name: string;
   team_ids: string[];
-}
+};
 
-export interface RoundRobinMatchSpec {
+export type RoundRobinMatchSpec = {
   group_index: number;
   team1_id: string;
   team2_id: string | null;
@@ -24,7 +24,7 @@ export interface RoundRobinMatchSpec {
   status: "PENDING" | "COMPLETED";
   team1_score: number;
   team2_score: number;
-}
+};
 
 /**
  * Plan pur (sans I/O) : répartition serpentin (RR-03) et calendrier Berger avec slots BYE (RR-02).

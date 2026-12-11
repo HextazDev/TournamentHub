@@ -45,6 +45,9 @@ export class RegistrationInteractionHandlers {
     const tournamentId = parts[3];
     const requestedLang = parts[4];
     const targetLang = isBotLocale(requestedLang) ? requestedLang : 'en';
+    if (!tournamentId) {
+      return interaction.reply({ content: tBot(targetLang, 'registration.toggleUnauthorized'), ephemeral: true });
+    }
 
     try {
       const { data: tournament } = await supabase

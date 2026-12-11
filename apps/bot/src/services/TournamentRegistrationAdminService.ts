@@ -1,4 +1,5 @@
 import { isTournamentRegistrationOpen, readTournamentAutomationSettings, type TournamentRegistrationActionInput } from "@hub/shared";
+import type { Tables } from "../lib/database";
 import { supabase } from "../lib/supabase";
 import { logger } from "../utils/logger";
 import { DomainError } from "../utils/serverError";
@@ -7,7 +8,9 @@ import { SchedulerService } from "./SchedulerService";
 // Pilotage des inscriptions et du check-in par le TO (#182). L'appelant (TournamentRouter) a déjà vérifié
 // que le tournoi appartient à l'organisation authentifiée (SEC-21) ; les intégrations sont notifiées par lui.
 
-const STARTED_STATUSES = new Set(["ACTIVE", "COMPLETED", "ARCHIVED"]);
+type TournamentRow = Tables<"tournaments">;
+
+const STARTED_STATUSES: ReadonlySet<TournamentRow["status"]> = new Set(["ACTIVE", "COMPLETED", "ARCHIVED"]);
 
 /** POST /api/tournaments/:id/registrations : ouvre ou ferme les inscriptions Web (REG-08 / AUTO-02). */
 export async function setRegistrationOpen(
@@ -41,7 +44,7 @@ export async function setRegistrationOpen(
 }
 
 /** POST /api/tournaments/:id/checkin/stop : kill switch du check-in automatique (AUTO-03). */
-export async function stopCheckin(tournamentId: string): Promise<Record<string, unknown>> {
+export async function stopCheckin(tournamentId: string): Promise<TournamentRow> {
   const { data: tournament, error: fetchErr } = await supabase
     .from("tournaments")
     .select("*")

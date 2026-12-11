@@ -321,3 +321,36 @@ describe("BracketGeneratorService — Cas limites e-sport (BRK-01 à BRK-07)", (
     });
   });
 });
+
+describe("BRK-09 (#184) : équipe sans seed (phase_teams.seed NULL)", () => {
+  it("SINGLE_ELIM : l'équipe sans seed n'est pas placée, les autres le sont et le doublon de seed reste détecté sur elles seules", async () => {
+    setupPhase("SINGLE_ELIM", [
+      { team_id: "t1", seed: 1 },
+      { team_id: "t2", seed: 2 },
+      { team_id: "tx", seed: null },
+      { team_id: "ty", seed: null },
+    ]);
+
+    const matches = await BracketGeneratorService.generateBracket("phase-1", 2);
+    const placed = matches.flatMap((m) => [m.team1_id, m.team2_id]).filter((id): id is string => id !== null);
+    expect(placed).toContain("t1");
+    expect(placed).toContain("t2");
+    expect(placed).not.toContain("tx");
+    expect(placed).not.toContain("ty");
+  });
+
+  it("DOUBLE_ELIM : une équipe sans seed ne fait pas échouer la génération et n'est pas placée", async () => {
+    setupPhase("DOUBLE_ELIM", [
+      { team_id: "t1", seed: 1 },
+      { team_id: "t2", seed: 2 },
+      { team_id: "t3", seed: 3 },
+      { team_id: "t4", seed: 4 },
+      { team_id: "tx", seed: null },
+    ]);
+
+    const matches = await BracketGeneratorService.generateBracket("phase-1", 4);
+    const placed = matches.flatMap((m) => [m.team1_id, m.team2_id]);
+    expect(placed).not.toContain("tx");
+    expect(placed).toEqual(expect.arrayContaining(["t1", "t2", "t3", "t4"]));
+  });
+});

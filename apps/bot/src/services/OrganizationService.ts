@@ -12,6 +12,7 @@ import {
   type UpsertOrganizationMemberInput,
   type UpsertTournamentStaffInput,
 } from "@hub/shared";
+import type { TablesUpdate } from "../lib/database";
 import { supabase } from "../lib/supabase";
 import { DomainError } from "../utils/serverError";
 import { UNIQUE_VIOLATION } from "../utils/postgresErrors";
@@ -115,13 +116,16 @@ export async function updateOrganization(auth: OrganizationCaller, input: Update
     if (taken) throw new DomainError(409, "Ce slug d'organisation est déjà utilisé.", { code: "SLUG_TAKEN" });
   }
 
-  const payload = Object.fromEntries(
-    Object.entries({
-      ...input,
-      ...(input.logo_url !== undefined ? { icon_url: input.logo_url } : {}),
-      updated_at: new Date().toISOString(),
-    }).filter(([, v]) => v !== undefined),
-  );
+  // Seuls les champs fournis sont modifiés ; le logo alimente aussi `icon_url` (affiché par le Web).
+  const payload: TablesUpdate<"organizations"> = { updated_at: new Date().toISOString() };
+  if (input.name !== undefined) payload.name = input.name;
+  if (input.slug !== undefined) payload.slug = input.slug;
+  if (input.language !== undefined) payload.language = input.language;
+  if (input.invite_url !== undefined) payload.invite_url = input.invite_url;
+  if (input.logo_url !== undefined) {
+    payload.logo_url = input.logo_url;
+    payload.icon_url = input.logo_url;
+  }
 
   const { data, error } = await supabase
     .from("organizations")
