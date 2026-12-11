@@ -14,5 +14,9 @@
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "devDependencies": {
+    "oxfmt": "0.82.0",
+    "supabase": "3.6.0"
+  }
 }
