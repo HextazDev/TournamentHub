@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { botApiFetch } from '@/utils/api';
-import { formatRoundName } from "@hub/shared";
+import { formatRoundName, getPhaseCompletionState, type AutomationBracketProgression } from "@hub/shared";
 
 import { useRouter } from "next/navigation";
 import { Search, Trophy, Check, X, CalendarDays, Loader2, ArrowLeft, Users, AlertCircle, FastForward } from "lucide-react";
@@ -12,6 +12,22 @@ import { useToast } from "@/context/ToastContext";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
 
+interface PhaseMatchesClientProps {
+  tournamentId: string;
+  guildId: string;
+  phase: {
+    id: string;
+    name: string;
+    format: string;
+    max_groups?: number | null;
+    settings?: { swiss_rounds_count?: number } | Record<string, unknown> | null;
+  };
+  initialMatches: any[];
+  phaseTeams: any[];
+  dbGroups: any[];
+  bracketProgression?: AutomationBracketProgression;
+}
+
 export function PhaseMatchesClient({
   tournamentId,
   guildId,
@@ -20,7 +36,7 @@ export function PhaseMatchesClient({
   phaseTeams,
   dbGroups,
   bracketProgression = "AUTO",
-}: any) {
+}: PhaseMatchesClientProps) {
   const router = useRouter();
   const { toast } = useToast();
   const { t } = useTranslation();
@@ -40,11 +56,12 @@ export function PhaseMatchesClient({
   });
 
   const isGroups = phase.format === "ROUND_ROBIN";
-  
-  // Checking completion
-  const totalMatches = initialMatches.length;
-  const completedMatches = initialMatches.filter((m: any) => m.status === "COMPLETED" || m.status === "FF" || m.status === "BYE").length;
-  const isPhaseFinished = totalMatches > 0 && completedMatches === totalMatches;
+
+  // AUTO-05 (#21) : en Suisse, la phase n'est terminée que lorsque la dernière ronde prévue est jouée.
+  const { totalMatches, completedMatches, isFinished: isPhaseFinished } = getPhaseCompletionState(
+    phase,
+    initialMatches,
+  );
 
   // --- STATE FOR MODAL ---
   const [mTeam1Score, setMTeam1Score] = useState(0);

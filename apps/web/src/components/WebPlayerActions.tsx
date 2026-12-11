@@ -23,9 +23,9 @@ import {
   getRequiredTeamSize,
   PLAYER_IDENTIFIER_MAX_LENGTH,
   TEAM_NAME_MAX_LENGTH,
+  toLegacyCheckinMode,
   WEB_TEAM_MEMBERS_MAX,
   type AutomationCheckinMode,
-  type CheckinMode,
   type ParticipationMode,
   type PlayerIdType,
 } from "@hub/shared";
@@ -66,8 +66,7 @@ export function WebPlayerActions({
   status,
   isRegistrationOpen,
   canCheckinNow,
-  checkinMode = "ENABLED",
-  automationCheckinMode,
+  automationCheckinMode = "REQUIRED_AUTO",
   participationMode = "TEAM",
   teamSize = null,
   playerIdType = "NONE",
@@ -81,7 +80,6 @@ export function WebPlayerActions({
   status: string;
   isRegistrationOpen: boolean;
   canCheckinNow: boolean;
-  checkinMode?: CheckinMode;
   automationCheckinMode?: AutomationCheckinMode;
   participationMode?: ParticipationMode;
   teamSize?: number | null;
@@ -93,6 +91,7 @@ export function WebPlayerActions({
   captainMatch: CaptainMatch | null;
 }) {
   const { t } = useTranslation();
+  const checkinMode = toLegacyCheckinMode(automationCheckinMode);
   const { toast } = useToast();
   const router = useRouter();
 

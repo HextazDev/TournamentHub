@@ -236,5 +236,33 @@ describe("POST /api/phases/:id/advance — avancement manuel (AUTO-05, #21)", ()
     expect(ready.status).toBe(200);
     expect(ready.body).toMatchObject({ advancedCount: 1, nextRoundGenerated: true, nextRound: 2 });
     expect(swissMock.generateNextRound).toHaveBeenCalledWith(PHASE_ID, 2);
+
+    // Concurrence SWS-06 : si generateNextRound renvoie false, l'API ne ment pas avec nextRoundGenerated: true
+    swissMock.generateNextRound.mockResolvedValueOnce(false);
+    const race = await callRoute(phaseRouter, { method: "POST", path: `/${PHASE_ID}/advance`, adminCheck: ownerA });
+    expect(race.status).toBe(200);
+    expect(race.body).toMatchObject({ advancedCount: 0, nextRoundGenerated: false });
+  });
+
+  it("AUTO-05 / AUD-ARC-01: refuse 400 TOURNAMENT_NOT_ACTIVE si le tournoi n'est pas ACTIVE et évite les lectures N+1 sur phases", async () => {
+    setupBracketDb();
+    db.current!.tables.tournaments![0]!.status = "COMPLETED";
+
+    const inactive = await callRoute(phaseRouter, { method: "POST", path: `/${PHASE_ID}/advance`, adminCheck: ownerA });
+    expect(inactive.status).toBe(400);
+    expect(inactive.body).toMatchObject({ code: "TOURNAMENT_NOT_ACTIVE" });
+
+    // Réactive le tournoi et ajoute un 2e match gagnant à avancer en une passe -> 1 seule lecture `phases`
+    db.current!.tables.tournaments![0]!.status = "ACTIVE";
+    db.current!.tables.matches![1]!.team1_score = 2;
+    db.current!.tables.matches![1]!.team2_score = 0;
+    db.current!.reads.length = 0;
+
+    const ok = await callRoute(phaseRouter, { method: "POST", path: `/${PHASE_ID}/advance`, adminCheck: ownerA });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ advancedCount: 2, nextRoundGenerated: false });
+
+    const phaseReads = db.current!.reads.filter((r) => r.table === "phases");
+    expect(phaseReads).toHaveLength(1);
   });
 });

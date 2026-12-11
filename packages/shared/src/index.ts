@@ -300,6 +300,51 @@ export function mergeTournamentAutomationSettings(
   };
 }
 
+export interface RegistrationOpenTournament {
+  status?: string | null;
+  is_registration_open?: boolean | null;
+  start_at?: string | null;
+  start_date?: string | null;
+  checkin_start_at?: string | null;
+  checkin_mode?: unknown;
+  automation_settings?: unknown;
+}
+
+/**
+ * AUTO-02 (#21) : Règle canonique unique d'ouverture des inscriptions (Discord, API Web et UI).
+ * - Un tournoi hors `DRAFT`/`REGISTRATION` est toujours fermé.
+ * - `is_registration_open` doit être explicitement `true` (fail-closed : `false` ou `null` = fermé,
+ *   y compris en mode `AUTO` lorsqu'un TO ferme manuellement les inscriptions).
+ * - En mode `registration_mode = AUTO`, l'arrivée de `checkin_start_at` ou `start_at`/`start_date`
+ *   clôt automatiquement les inscriptions. En `MANUAL`, les dates ne bloquent pas.
+ */
+export function isTournamentRegistrationOpen(
+  tournament: RegistrationOpenTournament,
+  now: Date = new Date(),
+): boolean {
+  if (tournament.status !== "DRAFT" && tournament.status !== "REGISTRATION") {
+    return false;
+  }
+  if (tournament.is_registration_open !== true) {
+    return false;
+  }
+  const automation = readTournamentAutomationSettings(tournament);
+  if (automation.registration_mode === "MANUAL") {
+    return true;
+  }
+  const nowMs = now.getTime();
+  const checkinStartMs = tournament.checkin_start_at ? new Date(tournament.checkin_start_at).getTime() : Number.NaN;
+  if (!Number.isNaN(checkinStartMs) && nowMs >= checkinStartMs) {
+    return false;
+  }
+  const startRaw = tournament.start_at ?? tournament.start_date;
+  const startMs = startRaw ? new Date(startRaw).getTime() : Number.NaN;
+  if (!Number.isNaN(startMs) && nowMs >= startMs) {
+    return false;
+  }
+  return true;
+}
+
 // Plafond de génération d'équipes fictives (back-office de test) : borne l'UI et l'API bot.
 export const MAX_FAKE_TEAMS = 64;
 
@@ -1471,20 +1516,11 @@ export const WebUpdateRosterSchema = z.object({
 });
 export type WebUpdateRosterInput = z.infer<typeof WebUpdateRosterSchema>;
 
-/** Corps de `PUT /api/tournaments/:id/settings` (mise à jour des paramètres du tournoi, #15). */
-export const TournamentSettingsUpdateSchema = z.object({
-  start_at: z.string().optional().nullable(),
-  checkin_start_at: z.string().optional().nullable(),
-  checkin_end_at: z.string().optional().nullable(),
-  checkin_mode: CheckinModeSchema.default("ENABLED"),
-  discord_registration_channel_id: z.string().optional().nullable(),
-  discord_announcement_channel_id: z.string().optional().nullable(),
-  discord_checkin_channel_id: z.string().optional().nullable(),
-  discord_captain_role_id: z.string().optional().nullable(),
-  discord_to_role_id: z.string().optional().nullable(),
-  language: LocaleSchema.optional().nullable(),
+/** Corps de `POST /api/tournaments/:id/registrations` (ouverture / fermeture des inscriptions, AUTO-02). */
+export const TournamentRegistrationActionSchema = z.object({
+  action: z.enum(["open", "close"]),
 });
-export type TournamentSettingsUpdateInput = z.infer<typeof TournamentSettingsUpdateSchema>;
+export type TournamentRegistrationActionInput = z.infer<typeof TournamentRegistrationActionSchema>;
 
 export const ReportScoreSchema = z.object({
   match_id: z.string().uuid(),
@@ -1692,6 +1728,56 @@ export const STANDINGS_MATCH_STATUSES = ["COMPLETED", "FF", "BYE"] as const;
  */
 export function isFinishedMatchStatus(status: string): boolean {
   return (STANDINGS_MATCH_STATUSES as readonly string[]).includes(status);
+}
+
+export interface PhaseCompletionInput {
+  format?: string | null;
+  settings?: { swiss_rounds_count?: number | null } | Record<string, unknown> | null;
+}
+
+export interface PhaseCompletionMatch {
+  status: string;
+  round_number?: number | null;
+}
+
+export interface PhaseCompletionState {
+  totalMatches: number;
+  completedMatches: number;
+  currentRound: number;
+  maxRounds: number | null;
+  isFinished: boolean;
+}
+
+/**
+ * AUTO-05 (#21) : Calcule l'avancement réel d'une phase (brackets, poules et Suisse).
+ * En format SWISS, `matches` ne contient que les rondes déjà générées : la phase n'est terminée
+ * que lorsque toutes les rondes prévues (`swiss_rounds_count`, défaut 3) sont générées et achevées.
+ */
+export function getPhaseCompletionState(
+  phase: PhaseCompletionInput,
+  matches: readonly PhaseCompletionMatch[],
+): PhaseCompletionState {
+  const totalMatches = matches.length;
+  const completedMatches = matches.filter((m) => isFinishedMatchStatus(m.status)).length;
+  const currentRound = matches.reduce((max, m) => Math.max(max, m.round_number ?? 0), 0);
+
+  if (phase.format === "SWISS") {
+    const rawMax =
+      phase.settings && typeof phase.settings === "object" && "swiss_rounds_count" in phase.settings
+        ? Number((phase.settings as { swiss_rounds_count?: unknown }).swiss_rounds_count)
+        : Number.NaN;
+    const maxRounds = Number.isInteger(rawMax) && rawMax > 0 ? rawMax : 3;
+    const isFinished = totalMatches > 0 && completedMatches === totalMatches && currentRound >= maxRounds;
+    return { totalMatches, completedMatches, currentRound, maxRounds, isFinished };
+  }
+
+  return {
+    totalMatches,
+    completedMatches,
+    currentRound,
+    maxRounds: null,
+    isFinished: totalMatches > 0 && completedMatches === totalMatches,
+  };
 }
 
 /** Statut d'un match généré et pas encore joué. */

@@ -259,6 +259,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
               id: tournamentId,
               organization_id: "org-1",
               status: "REGISTRATION",
+              is_registration_open: true,
               language: "en",
               player_id_type: "SWITCH_FC",
               player_id_required: true,
@@ -379,6 +380,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
               id: tournamentId,
               organization_id: "org-fr",
               status: "REGISTRATION",
+              is_registration_open: true,
               language: "fr",
             },
             error: null,
@@ -433,6 +435,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
               id: tournamentId,
               organization_id: "org-1",
               status: "REGISTRATION",
+              is_registration_open: true,
               language: "fr",
               participation_mode: "TEAM",
               team_size: 5,
@@ -531,6 +534,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
               id: tournamentId,
               organization_id: "org-1",
               status: "REGISTRATION",
+              is_registration_open: true,
               language: "fr",
               participation_mode: "FFA",
               team_size: null,
@@ -687,6 +691,7 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
               id: tournamentId,
               organization_id: "org-1",
               status: "REGISTRATION",
+              is_registration_open: true,
               language: "fr",
               participation_mode: "TEAM",
               team_size: 5,
@@ -752,6 +757,116 @@ describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {
       content: "❌ Le nombre maximal de joueurs par équipe (10) est dépassé.",
       ephemeral: true,
     });
+  });
+
+  it("AUTO-02: ferme Discord dès is_registration_open=false en AUTO, refuse null en MANUAL, et ouvre en MANUAL malgré checkin_start_at dépassée", async () => {
+    const tournamentId = "tourney-auto-02";
+    const past = "2020-01-01T10:00:00Z";
+    const future = "2030-01-01T10:00:00Z";
+
+    const runRegisterClick = async (tourneyRow: Record<string, unknown>) => {
+      const mockReply = vi.fn().mockResolvedValue(undefined);
+      const mockShowModal = vi.fn().mockResolvedValue(undefined);
+      (supabase.from as ReturnType<typeof vi.fn>).mockImplementation((table: string) => {
+        if (table === "organization_integrations") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({
+              data: { organization_id: "org-1", external_id: "guild-1", enabled: true, config: {} },
+              error: null,
+            }),
+          };
+        }
+        if (table === "organizations") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({
+              data: { id: "org-1", slug: "org-1", name: "Org 1", language: "fr" },
+              error: null,
+            }),
+          };
+        }
+        if (table === "tournaments") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            single: vi.fn().mockResolvedValue({ data: tourneyRow, error: null }),
+          };
+        }
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({ data: null, error: null }),
+        };
+      });
+
+      await RegistrationService.handleInteraction({
+        isButton: () => true,
+        isModalSubmit: () => false,
+        customId: `btn_register_${tournamentId}`,
+        guildId: "guild-1",
+        user: { id: "cap-1" },
+        reply: mockReply,
+        showModal: mockShowModal,
+      } as never);
+      return { mockReply, mockShowModal };
+    };
+
+    // 1. Mode AUTO mais fermé manuellement par le TO (is_registration_open = false) ➜ refus Discord
+    const autoClosed = await runRegisterClick({
+      id: tournamentId,
+      organization_id: "org-1",
+      status: "REGISTRATION",
+      is_registration_open: false,
+      checkin_start_at: future,
+      automation_settings: {
+        registration_mode: "AUTO",
+        checkin_mode: "REQUIRED_AUTO",
+        score_validation: "CAPTAINS_REPORT",
+        bracket_progression: "AUTO",
+      },
+      language: "fr",
+    });
+    expect(autoClosed.mockShowModal).not.toHaveBeenCalled();
+    expect(autoClosed.mockReply).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
+
+    // 2. Mode MANUAL avec is_registration_open = null ➜ fail-closed (refus Discord)
+    const manualNull = await runRegisterClick({
+      id: tournamentId,
+      organization_id: "org-1",
+      status: "REGISTRATION",
+      is_registration_open: null,
+      checkin_start_at: future,
+      automation_settings: {
+        registration_mode: "MANUAL",
+        checkin_mode: "REQUIRED_MANUAL",
+        score_validation: "TO_APPROVAL_ONLY",
+        bracket_progression: "MANUAL",
+      },
+      language: "fr",
+    });
+    expect(manualNull.mockShowModal).not.toHaveBeenCalled();
+    expect(manualNull.mockReply).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
+
+    // 3. Mode MANUAL avec is_registration_open = true et checkin_start_at passée ➜ ouvre la modale Discord
+    const manualOpen = await runRegisterClick({
+      id: tournamentId,
+      organization_id: "org-1",
+      status: "REGISTRATION",
+      is_registration_open: true,
+      checkin_start_at: past,
+      automation_settings: {
+        registration_mode: "MANUAL",
+        checkin_mode: "REQUIRED_MANUAL",
+        score_validation: "TO_APPROVAL_ONLY",
+        bracket_progression: "MANUAL",
+      },
+      language: "fr",
+    });
+    expect(manualOpen.mockShowModal).toHaveBeenCalledTimes(1);
+    expect(manualOpen.mockReply).not.toHaveBeenCalled();
   });
 });
 

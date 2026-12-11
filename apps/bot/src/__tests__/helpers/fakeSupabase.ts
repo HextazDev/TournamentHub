@@ -231,10 +231,12 @@ class FakeQuery implements PromiseLike<QueryResult> {
     return this;
   }
 
-  /** Seul `not(column, "is", null)` est simulé (colonne renseignée). */
-  public not(column: string, operator: "is", value: null) {
-    if (operator !== "is" || value !== null) throw new Error(`FakeSupabase: not(${operator}) non simulé`);
-    this.filters.push({ column, not: null });
+  /** Simule `not(column, "is", null | boolean)` (ex. `IS NOT NULL` ou `IS NOT TRUE`). */
+  public not(column: string, operator: "is", value: null | boolean) {
+    if (operator !== "is" || (value !== null && typeof value !== "boolean")) {
+      throw new Error(`FakeSupabase: not(${operator}) non simulé`);
+    }
+    this.filters.push({ column, not: value });
     return this;
   }
 

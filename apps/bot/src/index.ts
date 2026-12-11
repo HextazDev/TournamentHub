@@ -16,7 +16,7 @@ import {
 } from "./middleware/auth";
 import { invalidateGuildAccess, invalidateMemberAccess } from "./services/MemberAccessService";
 import { resolveOrganization, runWithRequestTenantCache } from "./utils/tenant";
-import { readTournamentAutomationSettings } from "@hub/shared";
+import { isCheckinWindowOpen } from "./utils/manualTeamCheckin";
 import { supabase } from "./lib/supabase";
 import { verifyTeamRosterForCheckin } from "./services/RosterCheckinService";
 import { tBot, getGuildLanguage } from "./i18n";
@@ -296,7 +296,7 @@ const bootstrap = async () => {
             const { data: currentTournament } = org?.discordEnabled
               ? await supabase
                   .from("tournaments")
-                  .select("id, participation_mode, team_size, checkin_mode, automation_settings")
+                  .select("id, status, checkin_start_at, checkin_end_at, participation_mode, team_size, checkin_mode, automation_settings")
                   .eq("organization_id", org.id)
                   .order("created_at", { ascending: false })
                   .limit(1)
@@ -312,16 +312,23 @@ const bootstrap = async () => {
               });
             }
 
-            const automation = readTournamentAutomationSettings(currentTournament);
-            if (automation.checkin_mode === "DISABLED") {
+            // ARC-01 / AUTO-03 : règle unifiée d'ouverture de la fenêtre de check-in (parité Discord & Web).
+            const windowCheck = isCheckinWindowOpen(currentTournament);
+            if (!windowCheck.open) {
+              if (windowCheck.reason === "DISABLED") {
+                return interaction.reply({
+                  content: tBot(lang, "checkin.disabled"),
+                  ephemeral: true,
+                });
+              }
+              if (windowCheck.reason === "MANUAL_ONLY") {
+                return interaction.reply({
+                  content: tBot(lang, "checkin.manualOnly"),
+                  ephemeral: true,
+                });
+              }
               return interaction.reply({
-                content: tBot(lang, "checkin.disabled"),
-                ephemeral: true,
-              });
-            }
-            if (automation.checkin_mode === "REQUIRED_MANUAL") {
-              return interaction.reply({
-                content: tBot(lang, "checkin.manualOnly"),
+                content: tBot(lang, "checkin.closedContent"),
                 ephemeral: true,
               });
             }

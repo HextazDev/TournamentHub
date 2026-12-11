@@ -71,7 +71,7 @@ export class SchedulerService {
 
     const automation = readTournamentAutomationSettings(tournament);
 
-    // CHK-05 / AUTO-02 (#15, #21) : si checkin_mode === "DISABLED", aucun job de check-in et toutes les équipes sont prêtes
+    // CHK-05 / AUTO-03 (#15, #21) : si checkin_mode === "DISABLED", aucun job de check-in et toutes les équipes sont prêtes
     if (automation.checkin_mode === "DISABLED") {
       const { error } = await supabase
         .from("teams")
@@ -87,7 +87,7 @@ export class SchedulerService {
       return;
     }
 
-    // AUTO-02 (#21) : en mode REQUIRED_MANUAL, le check-in est entièrement piloté par le TO (aucun cron ni auto-validation).
+    // AUTO-03 (#21) : en mode REQUIRED_MANUAL, le check-in est entièrement piloté par le TO (aucun cron ni auto-validation).
     if (automation.checkin_mode === "REQUIRED_MANUAL") {
       logger.info(`[Scheduler] Tournament ${tournament.id} has checkin REQUIRED_MANUAL, skipping automated check-in jobs.`);
       return;
@@ -466,15 +466,17 @@ export class SchedulerService {
   }
 
   /**
-   * AUTO-02 (#21) : En mode `REQUIRED_AUTO`, purge les équipes n'ayant pas fait leur check-in à la clôture planifiée.
+   * AUTO-03 (#21) : En mode `REQUIRED_AUTO`, purge les équipes n'ayant pas fait leur check-in à la clôture planifiée.
    * Garde LCH-04 : les équipes déjà placées dans `phase_teams` sont épargnées pour ne jamais corrompre un arbre existant.
+   * Garde AUD-SEC-01 : le DELETE re-vérifie `tournament_id` et `is_checked_in IS NOT TRUE` pour éviter toute suppression
+   * d'une équipe validée entre la lecture et l'effacement (TOCTOU).
    */
   private static async purgeAbsentTeams(tournamentId: string): Promise<void> {
     const { data: absentTeams, error: fetchErr } = await supabase
       .from("teams")
       .select("id")
       .eq("tournament_id", tournamentId)
-      .eq("is_checked_in", false);
+      .not("is_checked_in", "is", true);
 
     if (fetchErr) {
       logger.error(`[Scheduler] Failed reading absent teams for tournament ${tournamentId}:`, fetchErr);
@@ -504,7 +506,12 @@ export class SchedulerService {
     }
     if (purgeIds.length === 0) return;
 
-    const { error: deleteErr } = await supabase.from("teams").delete().in("id", purgeIds);
+    const { error: deleteErr } = await supabase
+      .from("teams")
+      .delete()
+      .eq("tournament_id", tournamentId)
+      .not("is_checked_in", "is", true)
+      .in("id", purgeIds);
     if (deleteErr) {
       logger.error(`[Scheduler] Failed purging absent teams for tournament ${tournamentId}:`, deleteErr);
       return;

@@ -11,6 +11,7 @@ import { resolveActiveDiscordGuild, resolveOrganization, unwrapSingle, type Reso
 import { assertChannelInGuild, isChannelInGuild } from "../utils/discordChannel";
 import { truncateDiscordText } from "../utils/discordText";
 import { DISCORD_EMBED_DESCRIPTION_MAX_LENGTH, NO_DISCORD_MENTIONS } from "../utils/discordAnnouncement";
+import { DomainError } from "../utils/serverError";
 
 type MatchValidationUpdate = { status: "COMPLETED" } | { status: "CONTESTED" };
 
@@ -443,7 +444,7 @@ export class ScoreService {
       return interaction.editReply({ content: tBot(lang, "score.notPending") });
     }
 
-    // 3. Avertir l'autre capitaine ou les TO selon le mode de validation configuré (AUTO-03 / #21)
+    // 3. Avertir l'autre capitaine ou les TO selon le mode de validation configuré (AUTO-04 / #21)
     const unknownTeam = tBot(lang, "score.unknownTeam");
     const reporterName = myTeam.name || unknownTeam;
     const oppName = oppTeam.name || unknownTeam;
@@ -508,7 +509,7 @@ export class ScoreService {
 
     const { org, lang, match, teamA, teamB, phase } = resolved;
 
-    // AUTO-03 (#21) : en mode TO_APPROVAL_ONLY, aucun bouton capitaine (même ancien) ne peut valider/clore le match.
+    // AUTO-04 (#21) : en mode TO_APPROVAL_ONLY, aucun bouton capitaine (même ancien) ne peut valider/clore le match.
     if (readTournamentAutomationSettings(resolved.tournament).score_validation === "TO_APPROVAL_ONLY") {
       return interaction.followUp({ content: tBot(lang, "score.toApprovalOnly"), ephemeral: true });
     }
@@ -917,18 +918,205 @@ export class ScoreService {
     await channel.send({ embeds: [embed], allowedMentions: NO_DISCORD_MENTIONS });
   }
 
+  public static async advancePhase(
+    phaseId: string,
+    options: { expectedGuildId?: string | null; discordClient?: unknown } = {},
+  ): Promise<{
+    message: string;
+    advancedCount: number;
+    nextRoundGenerated: boolean;
+    nextRound?: number;
+  }> {
+    const { data: phase, error: phaseErr } = await supabase
+      .from("phases")
+      .select("id, tournament_id, format, name, settings, discord_channel_id")
+      .eq("id", phaseId)
+      .maybeSingle();
+    if (phaseErr) throw phaseErr;
+    if (!phase) {
+      throw new DomainError(404, "Phase not found");
+    }
+
+    const typedPhase = phase as ProgressPhaseRow & { id: string; tournament_id: string };
+
+    if (typedPhase.format === "ROUND_ROBIN") {
+      throw new DomainError(400, "L'avancement manuel n'est pas applicable aux phases de poules.", {
+        code: "ADVANCE_NOT_APPLICABLE",
+      });
+    }
+
+    const { data: tournament, error: tourneyErr } = await supabase
+      .from("tournaments")
+      .select("status")
+      .eq("id", typedPhase.tournament_id)
+      .maybeSingle();
+    if (tourneyErr) throw tourneyErr;
+    if (!tournament || (tournament as { status?: string | null }).status !== "ACTIVE") {
+      throw new DomainError(400, "Le tournoi n'est pas actif.", { code: "TOURNAMENT_NOT_ACTIVE" });
+    }
+
+    const { data: matchRows, error: matchesErr } = await supabase
+      .from("matches")
+      .select(
+        "id, phase_id, round_number, match_number, status, team1_id, team2_id, team1_score, team2_score, next_match_winner_id, next_match_loser_id, discord_channel_id, group_id",
+      )
+      .eq("phase_id", phaseId);
+    if (matchesErr) throw matchesErr;
+
+    interface AdvanceMatchRow {
+      id: string;
+      phase_id: string | null;
+      round_number: number | null;
+      match_number: number | null;
+      status: string;
+      team1_id: string | null;
+      team2_id: string | null;
+      team1_score: number | null;
+      team2_score: number | null;
+      next_match_winner_id: string | null;
+      next_match_loser_id: string | null;
+      discord_channel_id?: string | null;
+      group_id?: string | null;
+    }
+
+    const matches = (matchRows ?? []) as AdvanceMatchRow[];
+    if (matches.length === 0) {
+      throw new DomainError(400, "Aucun match n'existe dans cette phase.", { code: "NO_MATCHES" });
+    }
+
+    const progressOpts = {
+      ...(options.expectedGuildId !== undefined ? { expectedGuildId: options.expectedGuildId } : {}),
+      manualAdvance: true,
+      preloadedPhase: typedPhase,
+    };
+
+    if (typedPhase.format === "SWISS") {
+      const currentRound = Math.max(...matches.map((m) => m.round_number ?? 0));
+      const currentRoundMatches = matches.filter((m) => (m.round_number ?? 0) === currentRound);
+      if (currentRound <= 0 || !currentRoundMatches.every((m) => isFinishedMatchStatus(m.status))) {
+        throw new DomainError(400, "La ronde suisse en cours n'est pas encore terminée.", {
+          code: "ROUND_NOT_FINISHED",
+        });
+      }
+
+      const maxRounds = typedPhase.settings?.swiss_rounds_count || 3;
+      if (currentRound >= maxRounds) {
+        throw new DomainError(400, "Toutes les rondes suisses ont déjà été jouées.", {
+          code: "SWISS_COMPLETED",
+        });
+      }
+
+      const sampleMatch = currentRoundMatches[0];
+      if (!sampleMatch) {
+        throw new DomainError(400, "Aucun match dans la ronde courante.", { code: "NO_MATCHES" });
+      }
+
+      const progressRes = await this.executeProgressTeams(
+        sampleMatch,
+        undefined,
+        null,
+        null,
+        options.discordClient,
+        progressOpts,
+      );
+
+      if (!progressRes.nextRoundGenerated) {
+        return {
+          message: "Aucune nouvelle ronde suisse à générer.",
+          advancedCount: 0,
+          nextRoundGenerated: false,
+        };
+      }
+
+      return {
+        message: "Ronde suisse suivante générée avec succès.",
+        advancedCount: 1,
+        nextRoundGenerated: true,
+        nextRound: currentRound + 1,
+      };
+    }
+
+    // SINGLE_ELIM / DOUBLE_ELIM : avancer de manière idempotente tous les matchs terminés non encore propagés.
+    const matchById = new Map(matches.map((m) => [m.id, { ...m }]));
+    const needsSlot = (targetId: string | null, teamId: string): boolean => {
+      if (!targetId) return false;
+      const target = matchById.get(targetId);
+      if (!target) return false;
+      if (target.team1_id === teamId || target.team2_id === teamId) return false;
+      return !target.team1_id || !target.team2_id;
+    };
+    const trackAssigned = (targetId: string | null, teamId: string) => {
+      if (!targetId) return;
+      const target = matchById.get(targetId);
+      if (!target || target.team1_id === teamId || target.team2_id === teamId) return;
+      if (!target.team1_id) target.team1_id = teamId;
+      else if (!target.team2_id) target.team2_id = teamId;
+    };
+
+    let advancedCount = 0;
+    const sortedMatches = [...matches].sort(
+      (a, b) => (a.round_number ?? 0) - (b.round_number ?? 0) || (a.match_number ?? 0) - (b.match_number ?? 0),
+    );
+
+    for (const match of sortedMatches) {
+      if (match.status !== "COMPLETED" && match.status !== "FF") continue;
+      if (!match.team1_id || !match.team2_id) continue;
+      const s1 = match.team1_score ?? 0;
+      const s2 = match.team2_score ?? 0;
+      if (s1 === s2) continue;
+
+      const winnerId = s1 > s2 ? match.team1_id : match.team2_id;
+      const loserId = s1 > s2 ? match.team2_id : match.team1_id;
+
+      const advanceWinner = needsSlot(match.next_match_winner_id, winnerId);
+      const advanceLoser = needsSlot(match.next_match_loser_id, loserId);
+      if (!advanceWinner && !advanceLoser) continue;
+
+      const progressRes = await this.executeProgressTeams(
+        match,
+        undefined,
+        winnerId,
+        loserId,
+        options.discordClient,
+        progressOpts,
+      );
+      if (progressRes.assignedCount > 0) {
+        if (advanceWinner) trackAssigned(match.next_match_winner_id, winnerId);
+        if (advanceLoser) trackAssigned(match.next_match_loser_id, loserId);
+        advancedCount += 1;
+      }
+    }
+
+    return {
+      message: "Avancement manuel effectué.",
+      advancedCount,
+      nextRoundGenerated: false,
+    };
+  }
+
   public static async progressTeams(
     match: any,
     channel: TextChannel | undefined,
     winnerId: string | null,
     loserId: string | null,
     discordClient?: any,
-    options: { expectedGuildId?: string | null; manualAdvance?: boolean } = {},
-  ) {
-    const client = discordClient || channel?.client;
-    let phase: ProgressPhaseRow | null = null;
+    options: { expectedGuildId?: string | null; manualAdvance?: boolean; preloadedPhase?: ProgressPhaseRow } = {},
+  ): Promise<void> {
+    await this.executeProgressTeams(match, channel, winnerId, loserId, discordClient, options);
+  }
 
-    if (match.phase_id) {
+  private static async executeProgressTeams(
+    match: any,
+    channel: TextChannel | undefined,
+    winnerId: string | null,
+    loserId: string | null,
+    discordClient?: any,
+    options: { expectedGuildId?: string | null; manualAdvance?: boolean; preloadedPhase?: ProgressPhaseRow } = {},
+  ): Promise<{ assignedCount: number; nextRoundGenerated: boolean }> {
+    const client = discordClient || channel?.client;
+    let phase: ProgressPhaseRow | null = options.preloadedPhase ?? null;
+
+    if (!phase && match.phase_id) {
       const { data: phaseData } = await supabase
         .from("phases")
         .select("*")
@@ -992,11 +1180,6 @@ export class ScoreService {
       // Recalculate Swiss standings to make sure they are up-to-date
       await LeaderboardService.calculateSwissStandings(match.phase_id).catch(console.error);
 
-      // AUTO-04 (#21) : en mode bracket_progression = MANUAL, la ronde suivante est déclenchée par un TO (/phases/:id/advance).
-      if (!(await isAutoProgressionAllowed())) {
-        return;
-      }
-
       // SCR-08 : la ronde est close quand tous ses matchs sont terminés (COMPLETED, FF ou BYE).
       const { data: roundMatches } = await supabase
         .from("matches")
@@ -1011,11 +1194,16 @@ export class ScoreService {
           const currentRound = match.round_number;
 
           if (currentRound < maxRounds) {
+            // AUTO-05 (#21) : en mode bracket_progression = MANUAL, la ronde suivante est déclenchée par un TO (/phases/:id/advance).
+            if (!(await isAutoProgressionAllowed())) {
+              return { assignedCount: 0, nextRoundGenerated: false };
+            }
+
             // Generate next round
             const nextRound = currentRound + 1;
             const generated = await SwissGeneratorService.generateNextRound(match.phase_id, nextRound);
             // SWS-06 : ronde déjà générée par un autre appel ➜ ni resynchronisation ni annonce en double.
-            if (!generated) return;
+            if (!generated) return { assignedCount: 0, nextRoundGenerated: false };
 
             // Sync phase channel permissions
             if (client && phase.tournament_id) {
@@ -1081,8 +1269,9 @@ export class ScoreService {
                 });
               }
             }
+            return { assignedCount: 0, nextRoundGenerated: true };
           } else {
-            // All rounds finished! Let's end the Swiss phase.
+            // All rounds finished! Announce final Swiss standings even when bracket_progression = MANUAL.
             const targetChannel = await getTargetChannel();
             if (targetChannel) {
               const lang = await getPhaseLanguage(targetChannel.guildId, match.phase_id);
@@ -1122,7 +1311,7 @@ export class ScoreService {
           }
         }
       }
-      return; // Done with Swiss, do not execute normal bracket routing
+      return { assignedCount: 0, nextRoundGenerated: false }; // Done with Swiss, do not execute normal bracket routing
     }
 
     if (!winnerId || !loserId) {
@@ -1132,7 +1321,7 @@ export class ScoreService {
         Boolean(match.next_match_winner_id || match.next_match_loser_id) ||
         phase?.format === "SINGLE_ELIM" ||
         phase?.format === "DOUBLE_ELIM";
-      if (!requiresBracketRouting) return;
+      if (!requiresBracketRouting) return { assignedCount: 0, nextRoundGenerated: false };
 
       const targetChannel = await getTargetChannel();
       if (targetChannel) {
@@ -1146,27 +1335,33 @@ export class ScoreService {
             logger.warn(`[ScoreService] Échec d'annonce de match nul pour ${match.id}:`, err);
           });
       }
-      return;
+      return { assignedCount: 0, nextRoundGenerated: false };
     }
 
-    // AUTO-04 (#21) : en mode bracket_progression = MANUAL, l'arbitre valide le passage au tour suivant via /phases/:id/advance.
+    // AUTO-05 (#21) : en mode bracket_progression = MANUAL, l'arbitre valide le passage au tour suivant via /phases/:id/advance.
     if (!(await isAutoProgressionAllowed())) {
-      return;
+      return { assignedCount: 0, nextRoundGenerated: false };
     }
 
+    let assignedCount = 0;
     if (match.next_match_winner_id) {
-      await this.assignTeamToNextMatch(match.next_match_winner_id, winnerId, getTargetChannel);
+      if (await this.assignTeamToNextMatch(match.next_match_winner_id, winnerId, getTargetChannel)) {
+        assignedCount += 1;
+      }
     }
     if (match.next_match_loser_id) {
-      await this.assignTeamToNextMatch(match.next_match_loser_id, loserId, getTargetChannel);
+      if (await this.assignTeamToNextMatch(match.next_match_loser_id, loserId, getTargetChannel)) {
+        assignedCount += 1;
+      }
     }
+    return { assignedCount, nextRoundGenerated: false };
   }
 
   private static async assignTeamToNextMatch(
     targetMatchId: string,
     teamId: string,
     getChannel: () => Promise<TextChannel | undefined>,
-  ) {
+  ): Promise<boolean> {
     // Use atomic RPC function to prevent race conditions
     const { data: result, error } = await supabase.rpc('assign_team_to_match', {
       p_target_match_id: targetMatchId,
@@ -1177,7 +1372,7 @@ export class ScoreService {
       console.error('[ScoreService] Error in atomic assign_team_to_match:', error);
       // Fallback: try the old non-atomic way
       const { data: targetMatch } = await supabase.from("matches").select("*").eq("id", targetMatchId).single();
-      if (!targetMatch) return;
+      if (!targetMatch) return false;
 
       const updateData: { team1_id?: string; team2_id?: string } = {};
       if (!targetMatch.team1_id) {
@@ -1185,9 +1380,10 @@ export class ScoreService {
       } else if (!targetMatch.team2_id && targetMatch.team1_id !== teamId) {
         updateData.team2_id = teamId;
       } else {
-        return;
+        return false;
       }
-      await supabase.from("matches").update(updateData).eq("id", targetMatchId);
+      const { error: fallbackErr } = await supabase.from("matches").update(updateData).eq("id", targetMatchId);
+      if (fallbackErr) return false;
 
       // Check if match is now full for notification
       const newTeamA = targetMatch.team1_id || updateData.team1_id;
@@ -1195,12 +1391,12 @@ export class ScoreService {
       if (newTeamA && newTeamB) {
         await this.notifyMatchReady(newTeamA, newTeamB, await getChannel());
       }
-      return;
+      return true;
     }
 
     if (!result || result.length === 0) {
       console.log(`[ScoreService] Team ${teamId} could not be assigned to match ${targetMatchId} (already full or conflict)`);
-      return;
+      return false;
     }
 
     // Check if the match is now fully assigned after our atomic operation
@@ -1208,6 +1404,7 @@ export class ScoreService {
     if (updatedMatch?.team1_id && updatedMatch?.team2_id) {
       await this.notifyMatchReady(updatedMatch.team1_id, updatedMatch.team2_id, await getChannel());
     }
+    return true;
   }
 
   private static async notifyMatchReady(team1Id: string, team2Id: string, channel: TextChannel | undefined) {

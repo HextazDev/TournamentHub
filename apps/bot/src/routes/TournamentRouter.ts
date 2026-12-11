@@ -9,6 +9,7 @@ import {
   CreateTournamentSchema,
   DiscordModulesConfigSchema,
   isDiscordModalModeLocked,
+  isTournamentRegistrationOpen,
   LaunchTournamentSchema,
   mergeTournamentAutomationSettings,
   mergeTournamentDiscordConfig,
@@ -17,6 +18,7 @@ import {
   readTournamentDiscordConfig,
   resolveEffectiveDiscordModalMode,
   resolveTournamentPlayerIdConfig,
+  TournamentRegistrationActionSchema,
   UpdateTournamentSettingsSchema,
   type IntegrationWarning,
   type TournamentDiscordConfig,
@@ -296,14 +298,13 @@ tournamentRouter.put("/:id/settings", tournamentScope, async (req, res) => {
     }
 
     const nextStartAt = start_at !== undefined ? start_at : (currentTournament.start_at ?? null);
-    const nextCheckinStartAt =
-      resolvedCheckinMode === "DISABLED"
-        ? null
-        : (checkin_start_at !== undefined ? checkin_start_at : (currentTournament.checkin_start_at ?? null));
-    const nextCheckinEndAt =
-      resolvedCheckinMode === "DISABLED"
-        ? null
-        : (checkin_end_at !== undefined ? checkin_end_at : (currentTournament.checkin_end_at ?? null));
+    const clearCheckinDates = resolvedAutomation.checkin_mode !== "REQUIRED_AUTO";
+    const nextCheckinStartAt = clearCheckinDates
+      ? null
+      : (checkin_start_at !== undefined ? checkin_start_at : (currentTournament.checkin_start_at ?? null));
+    const nextCheckinEndAt = clearCheckinDates
+      ? null
+      : (checkin_end_at !== undefined ? checkin_end_at : (currentTournament.checkin_end_at ?? null));
 
     let newStatus = currentTournament.status;
 
@@ -589,11 +590,11 @@ tournamentRouter.post("/:id/registrations", tournamentScope, async (req, res) =>
       return res.status(403).json({ error: "Accès refusé : ce tournoi n'appartient pas à votre serveur." });
     }
 
-    const { action } = req.body;
-
-    if (action !== "open" && action !== "close") {
+    const parsedAction = TournamentRegistrationActionSchema.safeParse(req.body);
+    if (!parsedAction.success) {
       return res.status(400).json({ error: "Unknown registration action" });
     }
+    const { action } = parsedAction.data;
 
     const { data: tournament, error: fetchError } = await supabase
       .from('tournaments')
@@ -621,16 +622,9 @@ tournamentRouter.post("/:id/registrations", tournamentScope, async (req, res) =>
       return res.json({ success: true, message: "Registrations closed.", integrationWarnings: [] });
     }
 
-    // REG-08 / AUTO-06 : en mode registration_mode = MANUAL, le TO ouvre librement sans blocage sur les dates.
-    const automation = readTournamentAutomationSettings(tournament);
-    if (automation.registration_mode !== "MANUAL") {
-      const now = new Date();
-      const startDate = tournament.start_at ? new Date(tournament.start_at) : (tournament.start_date ? new Date(tournament.start_date) : null);
-      const checkinStart = tournament.checkin_start_at ? new Date(tournament.checkin_start_at) : null;
-
-      if ((checkinStart && now >= checkinStart) || (startDate && now >= startDate)) {
-        return res.status(400).json({ error: "Cannot open registrations: The tournament has already reached the check-in phase or has already started." });
-      }
+    // REG-08 / AUTO-02 : en mode registration_mode = MANUAL, le TO ouvre librement sans blocage sur les dates.
+    if (!isTournamentRegistrationOpen({ ...tournament, is_registration_open: true })) {
+      return res.status(400).json({ error: "Cannot open registrations: The tournament has already reached the check-in phase or has already started." });
     }
 
     const { error: flagError } = await supabase
@@ -673,6 +667,14 @@ tournamentRouter.post("/:id/checkin/stop", tournamentScope, async (req, res) => 
       return res.status(400).json({ error: "Check-in is not active (status is not REGISTRATION)." });
     }
 
+    const automation = readTournamentAutomationSettings(tournament);
+    if (automation.checkin_mode !== "REQUIRED_AUTO") {
+      return res.status(400).json({
+        error: "Check-in kill switch is only available when automatic check-in is enabled.",
+        code: automation.checkin_mode === "DISABLED" ? "CHECKIN_DISABLED" : "CHECKIN_MANUAL_ONLY",
+      });
+    }
+
     // 1. Cancel memory jobs in Scheduler
     try {
       SchedulerService.cancelTournamentJobs(tournamentId);
@@ -680,7 +682,7 @@ tournamentRouter.post("/:id/checkin/stop", tournamentScope, async (req, res) => 
       console.error("[TournamentRouter] Failed to cancel scheduled jobs:", schedErr);
     }
 
-    // 2. Perform direct Discord close actions (sans purge automatique : le TO décide au lancement, LCH-01 / AUTO-02)
+    // 2. Perform direct Discord close actions (sans purge automatique : le TO décide au lancement, LCH-01 / AUTO-03)
     try {
       await SchedulerService.handleCloseCheckin(tournamentId, { purgeAbsent: false });
     } catch (discErr) {

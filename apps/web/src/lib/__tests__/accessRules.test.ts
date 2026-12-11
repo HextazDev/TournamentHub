@@ -156,7 +156,7 @@ describe("tournamentNextStep", () => {
     expect(tournamentNextStep(disabled, { ...ctx, teamsCount: 2 })).toBe("placementAndLaunch");
   });
 
-  it("AUTO-02: si automation_settings.checkin_mode === 'REQUIRED_MANUAL', saute l'étape checkinDates", () => {
+  it("AUTO-03: si automation_settings.checkin_mode === 'REQUIRED_MANUAL', saute l'étape checkinDates", () => {
     const ctx = { phasesCount: 1, teamsCount: 0, serverSetupComplete: true };
     const manual = {
       ...base,

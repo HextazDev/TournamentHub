@@ -6,7 +6,7 @@ import { formatGameType, formatPlatform, formatTeamCount } from "@/lib/gameType"
 import { WebPlayerActions } from "@/components/WebPlayerActions";
 import { notFound } from "next/navigation";
 import { Calendar, Gamepad2, Monitor, Users } from "lucide-react";
-import { formatRoundName, readTournamentAutomationSettings } from "@hub/shared";
+import { formatRoundName, isTournamentRegistrationOpen, readTournamentAutomationSettings } from "@hub/shared";
 import { t } from "@/i18n";
 import { getServerLocale } from "@/i18n/server";
 
@@ -133,9 +133,8 @@ export default async function PublicTournamentOverview({
       <WebPlayerActions
         tournamentId={id}
         status={tournament.status}
-        isRegistrationOpen={Boolean(tournament.is_registration_open)}
+        isRegistrationOpen={isTournamentRegistrationOpen(tournament, now)}
         canCheckinNow={canCheckinNow}
-        checkinMode={tournament.checkin_mode ?? "ENABLED"}
         automationCheckinMode={automation.checkin_mode}
         participationMode={tournament.participation_mode ?? "TEAM"}
         teamSize={tournament.team_size ?? null}

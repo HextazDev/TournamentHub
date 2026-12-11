@@ -116,9 +116,9 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     accessMock.staffIds.clear();
   });
 
-  // ─── AUTO-02 : SchedulerService & LifecycleService ───────────────────────────
+  // ─── AUTO-03 : SchedulerService & LifecycleService ───────────────────────────
 
-  it("AUTO-02: SchedulerService en REQUIRED_MANUAL ne planifie aucun job et ne marque pas les équipes check-in", async () => {
+  it("AUTO-03: SchedulerService en REQUIRED_MANUAL ne planifie aucun job et ne marque pas les équipes check-in", async () => {
     const scheduleSpy = vi.spyOn(schedule, "scheduleJob");
     db.current = new FakeSupabase({
       teams: [
@@ -139,7 +139,9 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(db.current.tables.teams![0]!.is_checked_in).toBe(false);
   });
 
-  it("AUTO-02: SchedulerService.handleCloseCheckin purge les absentes non placées en REQUIRED_AUTO et préserve les placées / kill-switch", async () => {
+  it("AUTO-03 / AUD-SEC-01: SchedulerService.handleCloseCheckin purge les absentes (false/null) non placées, protège contre TOCTOU et préserve les placées / kill-switch", async () => {
+    const TEAM_NULL = "55555555-5555-4555-8555-555555555554";
+    const TEAM_RACE = "55555555-5555-4555-8555-555555555555";
     db.current = new FakeSupabase({
       tournaments: [
         {
@@ -154,22 +156,41 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
         { id: TEAM_1, tournament_id: T_A, name: "Checked", is_checked_in: true },
         { id: TEAM_2, tournament_id: T_A, name: "AbsentUnplaced", is_checked_in: false },
         { id: TEAM_3, tournament_id: T_A, name: "AbsentPlaced", is_checked_in: false },
+        { id: TEAM_NULL, tournament_id: T_A, name: "AbsentNull", is_checked_in: null },
+        // Simule une équipe lue comme absente (staleReads) mais check-in entre le SELECT et le DELETE
+        { id: TEAM_RACE, tournament_id: T_A, name: "CheckedInLate", is_checked_in: true },
       ],
       phase_teams: [
         { phase_id: PHASE_A, team_id: TEAM_3, seed: 1 },
       ],
     });
+    db.current.staleReads.teams = [
+      { id: TEAM_1, tournament_id: T_A, name: "Checked", is_checked_in: true },
+      { id: TEAM_2, tournament_id: T_A, name: "AbsentUnplaced", is_checked_in: false },
+      { id: TEAM_3, tournament_id: T_A, name: "AbsentPlaced", is_checked_in: false },
+      { id: TEAM_NULL, tournament_id: T_A, name: "AbsentNull", is_checked_in: null },
+      { id: TEAM_RACE, tournament_id: T_A, name: "CheckedInLate", is_checked_in: false },
+    ];
 
     // Kill switch manuel (purgeAbsent: false) ne supprime rien
     await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: false });
-    expect(db.current.tables.teams).toHaveLength(3);
+    expect(db.current.tables.teams).toHaveLength(5);
 
-    // Clôture automatique planifiée (purgeAbsent: true) purge TEAM_2 mais garde TEAM_1 (check-in) et TEAM_3 (déjà placée)
+    // Clôture automatique planifiée (purgeAbsent: true) purge TEAM_2 et TEAM_NULL,
+    // mais garde TEAM_1, TEAM_3 (déjà placée) et TEAM_RACE (check-in concurrent protégé par le filtre DELETE)
     await SchedulerService.handleCloseCheckin(T_A, { purgeAbsent: true });
-    expect(db.current.tables.teams?.map((t) => t.id)).toEqual([TEAM_1, TEAM_3]);
+    expect(db.current.tables.teams?.map((t) => t.id)).toEqual([TEAM_1, TEAM_3, TEAM_RACE]);
+
+    const deleteWrite = db.current.writes.find((w) => w.table === "teams" && w.op === "delete");
+    expect(deleteWrite?.filters).toEqual(
+      expect.arrayContaining([
+        { column: "tournament_id", value: T_A },
+        { column: "is_checked_in", not: true },
+      ]),
+    );
   });
 
-  it("AUTO-02 / LCH-05: LifecycleService.launchTournament lance sans check-in si automation_settings.checkin_mode = DISABLED, mais bloque en REQUIRED_MANUAL", async () => {
+  it("AUTO-03 / LCH-05: LifecycleService.launchTournament lance sans check-in si automation_settings.checkin_mode = DISABLED, mais bloque en REQUIRED_MANUAL", async () => {
     db.current = new FakeSupabase({
       tournaments: [
         {
@@ -199,9 +220,9 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     });
   });
 
-  // ─── AUTO-03 : score_validation = TO_APPROVAL_ONLY ───────────────────────────
+  // ─── AUTO-04 : score_validation = TO_APPROVAL_ONLY ───────────────────────────
 
-  it("AUTO-03: Web report-score en TO_APPROVAL_ONLY bloque la validation capitaine (reste WAITING_VALIDATION) mais autorise le staff", async () => {
+  it("AUTO-04: Web report-score et contest-score en TO_APPROVAL_ONLY bloquent les actions capitaine (reste WAITING_VALIDATION) mais autorisent le staff", async () => {
     accessMock.staffIds.add(STAFF_ID);
     db.current = new FakeSupabase({
       tournaments: [
@@ -269,6 +290,16 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(db.current.tables.matches![0]!.status).toBe("WAITING_VALIDATION");
     expect(rpcSpy).not.toHaveBeenCalled();
 
+    // 2b. Capitaine 2 tente de contester via API directe -> refus 403 TO_APPROVAL_ONLY (parité Discord)
+    const rContest = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_A}/contest-score`,
+      headers: { "x-discord-user-id": CAP_2 },
+    });
+    expect(rContest.status).toBe(403);
+    expect(rContest.body).toMatchObject({ code: "TO_APPROVAL_ONLY" });
+    expect(db.current.tables.matches![0]!.status).toBe("WAITING_VALIDATION");
+
     // 3. Staff arbitre valide -> COMPLETED, mais bracket_progression=MANUAL donc pas d'auto-avancement
     const r3 = await callRoute(playerRouter, {
       method: "POST",
@@ -281,7 +312,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(rpcSpy).not.toHaveBeenCalled();
   });
 
-  it("AUTO-03: Discord ScoreService en TO_APPROVAL_ONLY n'envoie pas de boutons capitaine et bloque handleButton", async () => {
+  it("AUTO-04: Discord ScoreService en TO_APPROVAL_ONLY n'envoie pas de boutons capitaine et bloque handleButton", async () => {
     tenantMock.discordEnabled = true;
     tenantMock.discordGuildId = GUILD_A;
     db.current = new FakeSupabase({
@@ -384,9 +415,10 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     );
   });
 
-  // ─── AUTO-04 : bracket_progression = MANUAL (Elim & Swiss) ───────────────────
+  // ─── AUTO-05 : bracket_progression = MANUAL (Elim & Swiss) ───────────────────
 
-  it("AUTO-04: ScoreService.progressTeams bloque l'avancement bracket et la génération suisse en mode MANUAL sauf manualAdvance=true", async () => {
+  it("AUTO-05: ScoreService.progressTeams bloque le routage bracket SINGLE_ELIM et la ronde suisse suivante en MANUAL sauf manualAdvance=true, mais annonce la fin de la dernière ronde suisse", async () => {
+    // 1. SWISS ronde 1/3 : bloqué sans manualAdvance, généré avec manualAdvance
     db.current = new FakeSupabase({
       tournaments: [
         {
@@ -397,10 +429,13 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
         },
       ],
       phases: [
-        { id: PHASE_A, tournament_id: T_A, format: "SWISS", settings: { swiss_rounds_count: 3 } },
+        { id: PHASE_A, tournament_id: T_A, name: "Suisse", format: "SWISS", settings: { swiss_rounds_count: 3 } },
       ],
       matches: [
         { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED" },
+      ],
+      phase_teams: [
+        { phase_id: PHASE_A, team_id: TEAM_1, points: 3, wins: 1, draws: 0, played: 1, team: { name: "Alpha" } },
       ],
     });
 
@@ -423,11 +458,70 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
       { manualAdvance: true },
     );
     expect(swissMock.generateNextRound).toHaveBeenCalledWith(PHASE_A, 2);
+
+    // Dernière ronde suisse (3/3) en mode MANUAL : annonce finale Discord émise même sans manualAdvance
+    const swissChannelSend = vi.fn(async () => ({}));
+    db.current.tables.matches = [
+      { id: MATCH_A, phase_id: PHASE_A, round_number: 3, status: "COMPLETED" },
+    ];
+    await ScoreService.progressTeams(
+      { id: MATCH_A, phase_id: PHASE_A, round_number: 3, status: "COMPLETED" },
+      { guildId: GUILD_A, send: swissChannelSend } as never,
+      TEAM_1,
+      TEAM_2,
+    );
+    expect(swissChannelSend).toHaveBeenCalledTimes(1);
+
+    // 2. SINGLE_ELIM en mode MANUAL : aucun routage automatique vers MATCH_NEXT sans manualAdvance
+    db.current = new FakeSupabase({
+      tournaments: [
+        {
+          id: T_A,
+          organization_id: ORG_A,
+          status: "ACTIVE",
+          automation_settings: AUTOMATION_PRESET_MANUAL,
+        },
+      ],
+      phases: [{ id: PHASE_A, tournament_id: T_A, format: "SINGLE_ELIM" }],
+      matches: [
+        {
+          id: MATCH_A,
+          phase_id: PHASE_A,
+          round_number: 1,
+          status: "COMPLETED",
+          next_match_winner_id: MATCH_NEXT,
+        },
+        { id: MATCH_NEXT, phase_id: PHASE_A, round_number: 2, status: "PENDING", team1_id: null, team2_id: null },
+      ],
+    });
+    const rpcSpy = vi.fn(async () => ({ data: [{ assigned_slot: "team1", match_id: MATCH_NEXT }], error: null }));
+    db.current.rpcHandler = rpcSpy;
+
+    await ScoreService.progressTeams(
+      { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED", next_match_winner_id: MATCH_NEXT },
+      undefined,
+      TEAM_1,
+      TEAM_2,
+    );
+    expect(rpcSpy).not.toHaveBeenCalled();
+
+    await ScoreService.progressTeams(
+      { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED", next_match_winner_id: MATCH_NEXT },
+      undefined,
+      TEAM_1,
+      TEAM_2,
+      undefined,
+      { manualAdvance: true },
+    );
+    expect(rpcSpy).toHaveBeenCalledWith("assign_team_to_match", {
+      p_target_match_id: MATCH_NEXT,
+      p_team_id: TEAM_1,
+    });
   });
 
-  // ─── AUTO-01 & AUTO-06 : TournamentRouter & PlayerRouter ─────────────────────
+  // ─── AUTO-01, AUTO-02, AUTO-03 & AUTO-06 : TournamentRouter & PlayerRouter ───
 
-  it("AUTO-01 / SEC-01: PUT /:id/settings persiste automation_settings (preset MANUAL), rejette 400 invalide et 403 cross-guild", async () => {
+  it("AUTO-01 / AUTO-03 / SEC-01: PUT /:id/settings persiste automation_settings, vide les dates de check-in en REQUIRED_MANUAL, rejette 400 invalide et 403 cross-guild", async () => {
     db.current = new FakeSupabase({
       tournaments: [
         {
@@ -436,6 +530,8 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
           name: "Cup",
           status: "DRAFT",
           checkin_mode: "ENABLED",
+          checkin_start_at: "2030-01-01T10:00:00Z",
+          checkin_end_at: "2030-01-01T11:00:00Z",
           automation_settings: AUTOMATION_PRESET_AUTO,
           discord_config: {},
           language: "fr",
@@ -460,6 +556,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     });
     expect(badPayload.status).toBe(400);
 
+    // Patch partiel passant en REQUIRED_MANUAL : les anciennes dates de check-in sont vidées (AUD-DAT-01)
     const ok = await callRoute(tournamentRouter, {
       method: "PUT",
       path: `/${T_A}/settings`,
@@ -469,9 +566,11 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(ok.status).toBe(200);
     expect(db.current.tables.tournaments![0]!.automation_settings).toEqual(AUTOMATION_PRESET_MANUAL);
     expect(db.current.tables.tournaments![0]!.checkin_mode).toBe("ENABLED");
+    expect(db.current.tables.tournaments![0]!.checkin_start_at).toBeNull();
+    expect(db.current.tables.tournaments![0]!.checkin_end_at).toBeNull();
   });
 
-  it("AUTO-06: registration_mode = MANUAL permet d'ouvrir/fermer manuellement même après checkin_start_at, et bloque l'auto-checkin joueur en REQUIRED_MANUAL", async () => {
+  it("AUTO-02 / AUTO-03: registration_mode (AUTO vs MANUAL), Web register, kill-switch /checkin/stop et auto-checkin en REQUIRED_MANUAL", async () => {
     db.current = new FakeSupabase({
       tournaments: [
         {
@@ -480,6 +579,8 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
           name: "LAN Cup",
           status: "REGISTRATION",
           is_registration_open: false,
+          is_public: true,
+          participation_mode: "TEAM",
           checkin_mode: "ENABLED",
           checkin_start_at: "2020-01-01T10:00:00Z",
           checkin_end_at: "2030-01-01T10:00:00Z",
@@ -489,6 +590,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
       teams: [
         { id: TEAM_1, tournament_id: T_A, name: "Alpha", captain_discord_id: CAP_1, is_checked_in: false },
       ],
+      team_members: [],
     });
 
     // Ouverture manuelle acceptée malgré checkin_start_at dépassée
@@ -501,6 +603,27 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(openRes.status).toBe(200);
     expect(db.current.tables.tournaments![0]!.is_registration_open).toBe(true);
 
+    // En mode AUTO avec checkin_start_at dépassée, l'inscription Web est refusée (parité Discord/Web, AUD-BUG-02)
+    db.current.tables.tournaments![0]!.automation_settings = AUTOMATION_PRESET_AUTO;
+    const autoPastReg = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/tournaments/${T_A}/register`,
+      headers: { "x-discord-user-id": CAP_2 },
+      body: { name: "Bravo", captain_ingame_name: "Cap2", members: [] },
+    });
+    expect(autoPastReg.status).toBe(400);
+    expect(autoPastReg.body).toMatchObject({ code: "REGISTRATION_CLOSED" });
+
+    // Repasse en MANUAL : l'inscription Web réussit malgré checkin_start_at dépassée
+    db.current.tables.tournaments![0]!.automation_settings = AUTOMATION_PRESET_MANUAL;
+    const manualPastReg = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/tournaments/${T_A}/register`,
+      headers: { "x-discord-user-id": CAP_2 },
+      body: { name: "Bravo", captain_ingame_name: "Cap2", members: [] },
+    });
+    expect(manualPastReg.status).toBe(201);
+
     // Fermeture manuelle acceptée
     const closeRes = await callRoute(tournamentRouter, {
       method: "POST",
@@ -510,6 +633,15 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     });
     expect(closeRes.status).toBe(200);
     expect(db.current.tables.tournaments![0]!.is_registration_open).toBe(false);
+
+    // Kill-switch /checkin/stop refusé en REQUIRED_MANUAL (AUD-DAT-01)
+    const stopManual = await callRoute(tournamentRouter, {
+      method: "POST",
+      path: `/${T_A}/checkin/stop`,
+      adminCheck: ownerA,
+    });
+    expect(stopManual.status).toBe(400);
+    expect(stopManual.body).toMatchObject({ code: "CHECKIN_MANUAL_ONLY" });
 
     // Auto-checkin joueur refusé en REQUIRED_MANUAL
     const checkinRes = await callRoute(playerRouter, {

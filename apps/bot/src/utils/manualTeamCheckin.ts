@@ -9,7 +9,7 @@ export type ManualAddTournament = Pick<Tournament, "status"> & {
 const STARTED_STATUSES: ReadonlySet<Tournament["status"]> = new Set(["ACTIVE", "COMPLETED", "ARCHIVED"]);
 
 /**
- * REG-09 / AUTO-02 : état de check-in par défaut d'une équipe ajoutée à la main par un TO.
+ * REG-09 / AUTO-03 : état de check-in par défaut d'une équipe ajoutée à la main par un TO.
  * Si checkin_mode === "DISABLED", l'équipe est toujours check-in (#15, #21).
  * En REQUIRED_MANUAL, seule une équipe ajoutée sur tournoi déjà lancé est auto check-in.
  * En REQUIRED_AUTO, check-in si le tournoi est lancé ou si la fenêtre de check-in est ouverte.
@@ -29,7 +29,7 @@ export type CheckinWindowResult =
   | { open: false; reason: "DISABLED" | "MANUAL_ONLY" | "NOT_REGISTRATION" | "NOT_STARTED" | "ENDED" };
 
 /**
- * ARC-01 / AUTO-02: Règle unifiée d'ouverture de la fenêtre de check-in (Discord & Web).
+ * ARC-01 / AUTO-03: Règle unifiée d'ouverture de la fenêtre de check-in (Discord & Web).
  */
 export function isCheckinWindowOpen(
   tournament: {

@@ -17,6 +17,7 @@ import {
   TEAM_NAME_MAX_LENGTH,
   getRequiredTeamSize,
   isSyntheticDiscordId,
+  isTournamentRegistrationOpen,
   mergeTournamentDiscordConfig,
   parseDiscordMultilineRoster,
   parseDiscordPlayerInput,
@@ -249,21 +250,7 @@ function isRegistrationClosed(
     "status" | "is_registration_open" | "start_at" | "start_date" | "checkin_start_at" | "checkin_mode" | "automation_settings"
   >,
 ): boolean {
-  if (
-    tournament.status === 'ACTIVE' ||
-    tournament.status === 'COMPLETED' ||
-    tournament.status === 'ARCHIVED'
-  ) {
-    return true;
-  }
-  const automation = readTournamentAutomationSettings(tournament);
-  if (automation.registration_mode === "MANUAL") {
-    return tournament.is_registration_open === false;
-  }
-  const now = new Date();
-  const startDate = tournament.start_at ? new Date(tournament.start_at) : (tournament.start_date ? new Date(tournament.start_date) : null);
-  const checkinStart = tournament.checkin_start_at ? new Date(tournament.checkin_start_at) : null;
-  return Boolean((checkinStart && now >= checkinStart) || (startDate && now >= startDate));
+  return !isTournamentRegistrationOpen(tournament);
 }
 
 export class RegistrationService {
