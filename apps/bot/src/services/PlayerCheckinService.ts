@@ -58,15 +58,12 @@ export async function checkInTeam({ callerId, discordClient }: PlayerCaller, tou
     .eq("id", team.id);
   if (updateErr) throw updateErr;
 
-  const integrationWarnings =
-    tournament.organization_id !== null
-      ? await IntegrationBus.emit("onCheckinCompleted", {
-          organizationId: tournament.organization_id,
-          tournamentId,
-          teamId: team.id,
-          ...(discordClient ? { discordClient } : {}),
-        })
-      : [];
+  const integrationWarnings = await IntegrationBus.emit("onCheckinCompleted", {
+    organizationId: tournament.organization_id,
+    tournamentId,
+    teamId: team.id,
+    ...(discordClient ? { discordClient } : {}),
+  });
 
   return { ...team, is_checked_in: true, integrationWarnings };
 }

@@ -703,6 +703,20 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
       expect(db.current?.tables.tournament_invite_tokens).toEqual([]);
     });
 
+    it("sans auteur identifié, refuse (403) sans supprimer le lien existant (created_by NOT NULL)", async () => {
+      const first = await callRoute(tournamentRouter, { method: "POST", path: `/${T_WEB}/invite-link`, adminCheck: orgOwnerCheck });
+      expect(first.status).toBe(201);
+      const before = db.current?.tables.tournament_invite_tokens;
+
+      const res = await callRoute(tournamentRouter, {
+        method: "POST", path: `/${T_WEB}/invite-link`, adminCheck: { ...orgOwnerCheck, discordId: "" },
+      });
+
+      expect(res.status).toBe(403);
+      expect(db.current?.tables.tournament_invite_tokens).toEqual(before);
+      expect(db.current?.tables.tournament_invite_tokens).toHaveLength(1);
+    });
+
     it("un staff du tournoi peut s'inscrire", async () => {
       db.current!.tables.tournament_staff = [{ tournament_id: T_WEB, user_id: "staff-1", role: "CASTER" }];
       const res = await callRoute(playerRouter, {

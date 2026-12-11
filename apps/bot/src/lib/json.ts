@@ -5,25 +5,25 @@ function isPlainObject(value: object): boolean {
   return proto === Object.prototype || proto === null;
 }
 
-function isJsonAt(value: unknown, path: string): value is Json {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+function assertJsonAt(value: unknown, path: string): asserts value is Json {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return;
   if (typeof value === "number") {
-    if (Number.isFinite(value)) return true;
+    if (Number.isFinite(value)) return;
     throw new TypeError(`Valeur non sérialisable en JSON à ${path} : nombre non fini`);
   }
   if (Array.isArray(value)) {
     value.forEach((item: unknown, index) => {
       const itemPath = `${path}[${index}]`;
       if (item === undefined) throw new TypeError(`Valeur non sérialisable en JSON à ${itemPath} : undefined`);
-      isJsonAt(item, itemPath);
+      assertJsonAt(item, itemPath);
     });
-    return true;
+    return;
   }
   if (typeof value === "object" && isPlainObject(value)) {
     for (const [key, item] of Object.entries(value)) {
-      if (item !== undefined) isJsonAt(item, `${path}.${key}`);
+      if (item !== undefined) assertJsonAt(item, `${path}.${key}`);
     }
-    return true;
+    return;
   }
   throw new TypeError(`Valeur non sérialisable en JSON à ${path} : ${typeof value}`);
 }
@@ -34,8 +34,9 @@ function isJsonAt(value: unknown, path: string): value is Json {
  * lève une `TypeError` qui nomme son chemin, au lieu d'être écrite corrompue ou silencieusement omise.
  */
 export function toJson(value: unknown): Json {
-  if (value !== undefined && isJsonAt(value, "$")) return value;
-  throw new TypeError("Valeur non sérialisable en JSON à $ : undefined");
+  if (value === undefined) throw new TypeError("Valeur non sérialisable en JSON à $ : undefined");
+  assertJsonAt(value, "$");
+  return value;
 }
 
 /** Objet JSON : forme des colonnes jsonb NOT NULL (`discord_config`, `automation_settings`…). */

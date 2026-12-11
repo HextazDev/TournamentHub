@@ -48,6 +48,12 @@ export class BracketGeneratorService {
     if (seedError) throw seedError;
     // BRK-09 (#184) : `phase_teams.seed` est nullable ; une équipe sans seed n'a pas d'emplacement et n'est pas placée.
     const seededTeams = seededRows.flatMap((row) => (row.seed === null ? [] : [{ team_id: row.team_id, seed: row.seed }]));
+    const unseededTeamIds = seededRows.filter((row) => row.seed === null).map((row) => row.team_id);
+    if (unseededTeamIds.length > 0) {
+      logger.warn(
+        `[BracketGenerator] Phase ${phaseId} : ${unseededTeamIds.length} équipe(s) sans seed non placée(s) dans le bracket (${unseededTeamIds.join(", ")})`,
+      );
+    }
 
     // Check for duplicate seeds (ignoring signs, i.e. absolute value)
     const seedSet = new Set<number>();
