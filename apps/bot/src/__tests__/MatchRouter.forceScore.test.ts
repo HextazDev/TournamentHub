@@ -6,7 +6,7 @@ import type { AdminCheck } from "../middleware/auth";
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
 const tenant = vi.hoisted(() => ({ allowed: true }));
 
-const rpc = vi.hoisted(() => ({ calls: [] as { name: string; args: Record<string, unknown> }[] }));
+const rpc = vi.hoisted(() => ({ calls: [] as { name: string; args: Record<string, unknown> }[], fail: false }));
 
 vi.mock("../lib/supabase", () => ({
   supabase: {
@@ -17,6 +17,7 @@ vi.mock("../lib/supabase", () => ({
     // assign_team_to_match (SCR-07) : place l'équipe dans le premier slot libre du match cible.
     rpc: async (name: string, args: Record<string, unknown>) => {
       rpc.calls.push({ name, args });
+      if (rpc.fail) return { data: null, error: { message: "RPC error", code: "PGRST_ERROR" } };
       const target = db.current?.tables.matches?.find((m) => m.id === args.p_target_match_id);
       if (!target) return { data: [], error: null };
       if (!target.team1_id) target.team1_id = args.p_team_id;
@@ -306,4 +307,37 @@ describe("PUT /:id/force-score — forfait déclaré par un TO (#77)", () => {
   });
 });
 
+describe("PUT /:id/force-score — échec de progression après persistance (SCR-07, #179)", () => {
+  beforeEach(() => {
+    tenant.allowed = true;
+    rpc.calls = [];
+    rpc.fail = false;
+  });
 
+  it("SCR-07: RPC assign_team_to_match en échec ➜ 200 + progressionWarning, score persisté, aucune écriture directe sur le match suivant", async () => {
+    const fake = seedEliminationPhase();
+    rpc.fail = true;
+
+    const res = await forceScore(2, 0);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ progressionWarning: "BRACKET_PROGRESSION_FAILED", match: { id: "match-1", status: "COMPLETED" } });
+    expect(statusOf(fake, "match-1")).toBe("COMPLETED");
+    expect(fake.tables.matches?.find((m) => m.id === "match-2")).toMatchObject({ team1_id: null, team2_id: "C" });
+    const updatedIds = fake.writesTo("matches", "update").flatMap((w) => w.filters.flatMap((f) => (f.column === "id" && "value" in f ? [f.value] : [])));
+    expect(updatedIds).toEqual(["match-1"]);
+  });
+
+  it("SCR-07: re-forcer le score rejoue la progression ➜ vainqueur placé, sans progressionWarning", async () => {
+    const fake = seedEliminationPhase();
+    rpc.fail = true;
+    await forceScore(2, 0);
+
+    rpc.fail = false;
+    const res = await forceScore(2, 0);
+
+    expect(res.status).toBe(200);
+    expect(res.body).not.toHaveProperty("progressionWarning");
+    expect(fake.tables.matches?.find((m) => m.id === "match-2")).toMatchObject({ team1_id: "A", team2_id: "C" });
+  });
+});

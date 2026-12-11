@@ -3,7 +3,9 @@ import { FakeSupabase } from "./helpers/fakeSupabase";
 
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
-const progressTeams = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => undefined));
+const progressAfterScore = vi.hoisted(() =>
+  vi.fn(async (..._args: unknown[]): Promise<"PROGRESSED" | "BRACKET_PROGRESSION_FAILED"> => "PROGRESSED"),
+);
 const removePresence = vi.hoisted(() =>
   vi.fn(async (..._args: unknown[]) => ({ status: "done", nickname: "applied", role: "applied" })),
 );
@@ -27,7 +29,7 @@ vi.mock("../lib/supabase", () => ({
 }));
 vi.mock("../utils/logger", () => ({ logger: log }));
 vi.mock("../services/PhaseAdvancementService", () => ({
-  PhaseAdvancementService: { progressTeams },
+  PhaseAdvancementService: { progressAfterScore },
 }));
 vi.mock("../services/LeaderboardService", () => ({
   LeaderboardService: { calculateGroupStandings: vi.fn(async () => undefined) },
@@ -497,7 +499,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: "SCORE_MISMATCH" });
     expect(db.current?.tables.matches?.[0]).toMatchObject({ status: "WAITING_VALIDATION", team1_score: 2, team2_score: 0 });
-    expect(progressTeams).not.toHaveBeenCalled();
+    expect(progressAfterScore).not.toHaveBeenCalled();
   });
 
   it("SCR-11: la validation fait progresser le vainqueur du score enregistré", async () => {
@@ -515,9 +517,9 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
       body: { team1_score: 2, team2_score: 0 },
     });
     expect(res.status).toBe(200);
-    expect(progressTeams).toHaveBeenCalledTimes(1);
-    expect(progressTeams.mock.calls[0]?.[2]).toBe(TEAM_1);
-    expect(progressTeams.mock.calls[0]?.[3]).toBe(TEAM_2);
+    expect(progressAfterScore).toHaveBeenCalledTimes(1);
+    expect(progressAfterScore.mock.calls[0]?.[2]).toBe(TEAM_1);
+    expect(progressAfterScore.mock.calls[0]?.[3]).toBe(TEAM_2);
   });
 
   it("SCR-12: le capitaine adverse conteste ➜ CONTESTED, sans progression ; le déclarant et un tiers sont refusés", async () => {
@@ -543,7 +545,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     });
     expect(res.status).toBe(200);
     expect(db.current?.tables.matches?.[0]?.status).toBe("CONTESTED");
-    expect(progressTeams).not.toHaveBeenCalled();
+    expect(progressAfterScore).not.toHaveBeenCalled();
     const again = await callRoute(playerRouter, {
       method: "POST",
       path: `/matches/${MATCH_1}/contest-score`,
@@ -563,7 +565,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     });
     expect(res.status).toBe(400);
     expect(db.current?.tables.matches?.[0]?.status).toBe("PENDING");
-    expect(progressTeams).not.toHaveBeenCalled();
+    expect(progressAfterScore).not.toHaveBeenCalled();
   });
 
   it("SEC-31: le staff résout un match contesté", async () => {
@@ -577,6 +579,51 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     });
     expect(res.status).toBe(200);
     expect(db.current?.tables.matches?.[0]?.status).toBe("COMPLETED");
+  });
+
+  it("SCR-07 (#179): validation capitaine Web avec progression en échec ➜ 200 + progressionWarning, match COMPLETED", async () => {
+    db.current!.tables.tournaments![0]!.status = "ACTIVE";
+    progressAfterScore.mockResolvedValueOnce("BRACKET_PROGRESSION_FAILED");
+    await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "cap-1" },
+      body: { team1_score: 2, team2_score: 0 },
+    });
+    const res = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "cap-2" },
+      body: { team1_score: 2, team2_score: 0 },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ progressionWarning: "BRACKET_PROGRESSION_FAILED", integrationWarnings: [] });
+    expect(db.current?.tables.matches?.[0]?.status).toBe("COMPLETED");
+  });
+
+  it("SCR-07 (#179): validation staff Web avec progression en échec ➜ 200 + progressionWarning ; succès ➜ aucun champ ajouté", async () => {
+    db.current!.tables.tournaments![0]!.status = "ACTIVE";
+    db.current!.tables.matches![0]!.status = "CONTESTED";
+    progressAfterScore.mockResolvedValueOnce("BRACKET_PROGRESSION_FAILED");
+    const res = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "u-owner" },
+      body: { team1_score: 3, team2_score: 0 },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ progressionWarning: "BRACKET_PROGRESSION_FAILED" });
+    expect(db.current?.tables.matches?.[0]?.status).toBe("COMPLETED");
+
+    db.current!.tables.matches![0]!.status = "CONTESTED";
+    const ok = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "u-owner" },
+      body: { team1_score: 3, team2_score: 0 },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body).not.toHaveProperty("progressionWarning");
   });
 
   it("SEC-02 / SEC-30: flux de score complet avec validation adverse, atomicité et contrôle tournoi ACTIVE", async () => {
@@ -618,7 +665,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
       status: "WAITING_VALIDATION",
       reported_by_team_id: TEAM_1,
     });
-    expect(progressTeams).not.toHaveBeenCalled();
+    expect(progressAfterScore).not.toHaveBeenCalled();
 
     // 4. Le même capitaine tente de revalider son propre score ➜ refus 400
     const cap1SelfConfirm = await callRoute(playerRouter, {
@@ -639,7 +686,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     });
     expect(cap2Confirm.status).toBe(200);
     expect(db.current?.tables.matches?.[0]?.status).toBe("COMPLETED");
-    expect(progressTeams).toHaveBeenCalledTimes(1);
+    expect(progressAfterScore).toHaveBeenCalledTimes(1);
 
     // 6. Concurrence : une seconde confirmation sur le match déjà COMPLETED ➜ refusé (0 progression supplémentaire)
     const duplicateConfirm = await callRoute(playerRouter, {
@@ -649,7 +696,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
       body: { team1_score: 3, team2_score: 1 },
     });
     expect(duplicateConfirm.status).toBe(400);
-    expect(progressTeams).toHaveBeenCalledTimes(1); // Toujours 1 seule fois !
+    expect(progressAfterScore).toHaveBeenCalledTimes(1); // Toujours 1 seule fois !
   });
 
   describe("SEC-10: inscription et lien de partage d'un tournoi privé", () => {
@@ -726,7 +773,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     });
   });
 
-  it("DISC-18 (#102): validation d'un score Web avec Discord actif émet onMatchCompleted et transmet expectedGuildId à progressTeams", async () => {
+  it("DISC-18 (#102): validation d'un score Web avec Discord actif émet onMatchCompleted et transmet expectedGuildId à progressAfterScore", async () => {
     db.current!.tables.tournaments![0]!.status = "ACTIVE";
     db.current!.tables.matches![0]!.status = "WAITING_VALIDATION";
     db.current!.tables.matches![0]!.team1_score = 2;
@@ -762,7 +809,7 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
           data: expect.objectContaining({ source: "WEB_CAPTAIN", status: "COMPLETED", team1_score: 2, team2_score: 0 }),
         }),
       );
-      expect(progressTeams).toHaveBeenCalledWith(
+      expect(progressAfterScore).toHaveBeenCalledWith(
         expect.objectContaining({ id: MATCH_1 }),
         undefined,
         TEAM_1,

@@ -1,5 +1,11 @@
 import type { Client } from "discord.js";
-import { canPerform, readTournamentAutomationSettings, type IntegrationWarning, type WebReportScoreInput } from "@hub/shared";
+import {
+  BRACKET_PROGRESSION_FAILED,
+  canPerform,
+  readTournamentAutomationSettings,
+  type IntegrationWarning,
+  type WebReportScoreInput,
+} from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import { DomainError } from "../utils/serverError";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
@@ -38,6 +44,12 @@ function toProgressMatchRef(match: ReportedMatch): ProgressMatchRef {
   };
 }
 
+/** Résultat des effets d'un match terminé : avertissements d'intégration et, si la progression a échoué (SCR-07), `progressionWarning`. */
+interface CompletionEffects {
+  integrationWarnings: IntegrationWarning[];
+  progressionWarning?: typeof BRACKET_PROGRESSION_FAILED;
+}
+
 /** Effets communs d'un match terminé : classement de poule, annonce Discord fail-safe puis progression. */
 async function completeMatch(
   discordClient: Client | undefined,
@@ -46,7 +58,7 @@ async function completeMatch(
   team1Score: number,
   team2Score: number,
   source: MatchCompletionSource,
-): Promise<IntegrationWarning[]> {
+): Promise<CompletionEffects> {
   const team1 = typeof match.team1_id === "string" ? match.team1_id : null;
   const team2 = typeof match.team2_id === "string" ? match.team2_id : null;
   const team1Won = team1Score > team2Score;
@@ -78,7 +90,8 @@ async function completeMatch(
         })
       : [];
 
-  await PhaseAdvancementService.progressTeams(
+  // SCR-07 (#179) : score déjà persisté ➜ un échec de progression est renvoyé en avertissement, jamais en 500.
+  const progression = await PhaseAdvancementService.progressAfterScore(
     toProgressMatchRef(match),
     undefined,
     isDraw ? null : team1Won ? team1 : team2,
@@ -87,7 +100,9 @@ async function completeMatch(
     { expectedGuildId: activeGuildId },
   );
 
-  return integrationWarnings;
+  return progression === BRACKET_PROGRESSION_FAILED
+    ? { integrationWarnings, progressionWarning: BRACKET_PROGRESSION_FAILED }
+    : { integrationWarnings };
 }
 
 /** POST /api/player/matches/:matchId/report-score : capitaine déclarant / adverse ou staff arbitre (SEC-30). */
@@ -194,7 +209,7 @@ export async function reportScore({ callerId, discordClient }: PlayerCaller, mat
       throw new DomainError(400, "Ce match est déjà terminé.", { code: "MATCH_FINISHED" });
     }
 
-    const integrationWarnings = await completeMatch(
+    const effects = await completeMatch(
       discordClient,
       tObj.organization_id,
       { ...match, team1_score, team2_score, status: "COMPLETED" },
@@ -202,7 +217,7 @@ export async function reportScore({ callerId, discordClient }: PlayerCaller, mat
       team2_score,
       "WEB_STAFF",
     );
-    return { message: "Score validé par le staff", match: updated[0], integrationWarnings };
+    return { message: "Score validé par le staff", match: updated[0], ...effects };
   }
 
   if (!callerTeam) {
@@ -272,8 +287,8 @@ export async function reportScore({ callerId, discordClient }: PlayerCaller, mat
     }
 
     const completedMatch = { ...match, status: "COMPLETED" };
-    const integrationWarnings = await completeMatch(discordClient, tObj.organization_id, completedMatch, team1_score, team2_score, "WEB_CAPTAIN");
-    return { message: "Score validé avec succès", match: completedMatch, integrationWarnings };
+    const effects = await completeMatch(discordClient, tObj.organization_id, completedMatch, team1_score, team2_score, "WEB_CAPTAIN");
+    return { message: "Score validé avec succès", match: completedMatch, ...effects };
   }
 
   // 4. Match contesté : seul le staff peut encore trancher (branche 1).

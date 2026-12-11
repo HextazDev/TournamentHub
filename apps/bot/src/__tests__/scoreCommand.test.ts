@@ -713,7 +713,7 @@ describe("ScoreService.handleSelectMenu — cloisonnement, showModal sans deferR
       isTextBased: () => true,
       send: vi.fn().mockResolvedValue(undefined),
     };
-    const progressSpy = vi.spyOn(PhaseAdvancementService, "progressTeams").mockResolvedValue(undefined);
+    const progressSpy = vi.spyOn(PhaseAdvancementService, "progressAfterScore").mockResolvedValue("PROGRESSED");
 
     try {
       const interaction = {
@@ -739,7 +739,7 @@ describe("ScoreService.handleSelectMenu — cloisonnement, showModal sans deferR
       // Le score validé est publié dans le salon de phase, jamais dans #bot-commands
       expect(phaseChannel.send).toHaveBeenCalledTimes(1);
       expect(commandChannelSend).not.toHaveBeenCalled();
-      // progressTeams reçoit le salon de phase résolu
+      // progressAfterScore reçoit le salon de phase résolu
       expect(progressSpy).toHaveBeenCalledWith(
         expect.objectContaining({ id: "match-a-waiting" }),
         phaseChannel,

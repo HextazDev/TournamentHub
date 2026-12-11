@@ -32,6 +32,7 @@ vi.mock("../services/LifecycleService", () => ({
 import { ScoreService } from "../services/ScoreService";
 import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
 import { tBot } from "../i18n";
+import { logger } from "../utils/logger";
 
 function seedDatabase(matchStatus = "PENDING", matchOverrides: Record<string, unknown> = {}) {
   db.current = new FakeSupabase({
@@ -437,6 +438,150 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       const sent = channel.send.mock.calls[0]?.[0] as string;
       expect(sent).not.toContain("<@000000123456789012>");
       expect(sent).toContain("<@234567890123456789>");
+    });
+  });
+  describe("SCR-07 (#179): échec de progression après persistance du score", () => {
+    const rpcError = { message: "RPC error", code: "PGRST_ERROR" };
+
+    it("SCR-07: progressAfterScore journalise l'erreur, alerte les TO dans le salon et renvoie BRACKET_PROGRESSION_FAILED sans lever", async () => {
+      const fake = seedDatabase("COMPLETED", { team1_score: 3, team2_score: 0 });
+      fake.rpcHandler = () => ({ data: null, error: rpcError });
+      const channel = { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) };
+
+      const outcome = await PhaseAdvancementService.progressAfterScore(
+        fake.tables.matches![0]! as never, channel as never, "team-a", "team-b",
+      );
+
+      expect(outcome).toBe("BRACKET_PROGRESSION_FAILED");
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("match-1"), expect.objectContaining(rpcError));
+      expect(channel.send).toHaveBeenCalledTimes(1);
+      expect(channel.send).toHaveBeenCalledWith(
+        tBot("fr", "score.progressionFailedNotice", { matchNumber: 1, toPing: "<@&role-to>" }),
+      );
+      expect(fake.writesTo("matches", "update")).toHaveLength(0);
+    });
+
+    it("SCR-07: progression réussie ➜ PROGRESSED, aucune alerte de blocage", async () => {
+      const fake = seedDatabase("COMPLETED", { team1_score: 2, team2_score: 1 });
+      const channel = { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) };
+
+      const outcome = await PhaseAdvancementService.progressAfterScore(
+        fake.tables.matches![0]! as never, channel as never, "team-a", "team-b",
+      );
+
+      expect(outcome).toBe("PROGRESSED");
+      expect(fake.tables.matches!.find((m) => m.id === "match-final")!.team1_id).toBe("team-a");
+      expect(channel.send).not.toHaveBeenCalledWith(expect.stringContaining("PROGRESSION BLOQUÉE"));
+    });
+
+    it("SCR-06: une égalité en élimination reste un MATCH NUL, pas un échec de progression", async () => {
+      const fake = seedDatabase("COMPLETED", { team1_score: 2, team2_score: 2 });
+      const channel = { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) };
+
+      const outcome = await PhaseAdvancementService.progressAfterScore(
+        fake.tables.matches![0]! as never, channel as never, null, null,
+      );
+
+      expect(outcome).toBe("PROGRESSED");
+      expect(channel.send).toHaveBeenCalledTimes(1);
+      expect(channel.send).toHaveBeenCalledWith(expect.stringContaining("MATCH NUL"));
+    });
+
+    it("SCR-07 / SCR-05: double élimination, vainqueur placé mais perdant non ➜ avertissement, puis re-forçage idempotent qui place le perdant sans doublon", async () => {
+      const fake = seedDatabase("COMPLETED", { team1_score: 2, team2_score: 0 });
+      fake.tables.phases![0]!.format = "DOUBLE_ELIM";
+      // Panne ciblée : seul le placement du perdant (match-lb) échoue, la RPC par défaut place le vainqueur.
+      const failLoserOnly = (name: string, args: Record<string, unknown>) => {
+        if (args.p_target_match_id === "match-lb") return { data: null, error: rpcError };
+        delete fake.rpcHandler;
+        try {
+          return fake.rpc(name, args);
+        } finally {
+          fake.rpcHandler = failLoserOnly;
+        }
+      };
+      fake.rpcHandler = failLoserOnly;
+      const channel = { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) };
+      const match = fake.tables.matches![0]!;
+      const finalMatch = fake.tables.matches!.find((m) => m.id === "match-final")!;
+      const lbMatch = fake.tables.matches!.find((m) => m.id === "match-lb")!;
+
+      const first = await PhaseAdvancementService.progressAfterScore(match as never, channel as never, "team-a", "team-b");
+      expect(first).toBe("BRACKET_PROGRESSION_FAILED");
+      expect(finalMatch.team1_id).toBe("team-a");
+      expect(lbMatch.team1_id).toBeNull();
+
+      // Re-forçage du score par un TO : la RPC est rétablie, la progression est rejouée.
+      delete fake.rpcHandler;
+      const replay = await PhaseAdvancementService.progressAfterScore(match as never, channel as never, "team-a", "team-b");
+      expect(replay).toBe("PROGRESSED");
+      expect(finalMatch.team1_id).toBe("team-a");
+      expect(finalMatch.team2_id).toBeNull();
+      expect(lbMatch.team1_id).toBe("team-b");
+      expect(fake.writesTo("matches", "update")).toHaveLength(0);
+    });
+
+    it("SEC-26: intégration Discord coupée (expectedGuildId null) ➜ avertissement renvoyé mais aucune alerte Discord", async () => {
+      const fake = seedDatabase("COMPLETED", { team1_score: 3, team2_score: 0 });
+      fake.tables.phases![0]!.discord_channel_id = "ch-bracket-1";
+      fake.rpcHandler = () => ({ data: null, error: rpcError });
+      const client = { channels: { fetch: vi.fn() } };
+
+      const outcome = await PhaseAdvancementService.progressAfterScore(
+        fake.tables.matches![0]! as never, undefined, "team-a", "team-b", client as never, { expectedGuildId: null },
+      );
+
+      expect(outcome).toBe("BRACKET_PROGRESSION_FAILED");
+      expect(client.channels.fetch).not.toHaveBeenCalled();
+    });
+
+    it("SCR-07: sans salon explicite (score Web), l'alerte TO est postée dans le salon de phase résolu", async () => {
+      const fake = seedDatabase("COMPLETED", { team1_score: 3, team2_score: 0 });
+      fake.tables.phases![0]!.discord_channel_id = "ch-bracket-1";
+      fake.rpcHandler = () => ({ data: null, error: rpcError });
+      const resolvedChannel = {
+        id: "ch-bracket-1",
+        guildId: "guild-1",
+        isTextBased: () => true,
+        send: vi.fn().mockResolvedValue(undefined),
+      };
+      const client = { channels: { fetch: vi.fn().mockResolvedValue(resolvedChannel) } };
+
+      const outcome = await PhaseAdvancementService.progressAfterScore(
+        fake.tables.matches![0]! as never, undefined, "team-a", "team-b", client as never, { expectedGuildId: "guild-1" },
+      );
+
+      expect(outcome).toBe("BRACKET_PROGRESSION_FAILED");
+      expect(resolvedChannel.send).toHaveBeenCalledWith(
+        tBot("fr", "score.progressionFailedNotice", { matchNumber: 1, toPing: "<@&role-to>" }),
+      );
+    });
+
+    it("SCR-07: validation Discord (« Valider ») ➜ score COMPLETED, avertissement éphémère au capitaine et alerte TO dans le salon", async () => {
+      const fake = seedDatabase("WAITING_VALIDATION", { team1_score: 2, team2_score: 1, reported_by_team_id: "team-a" });
+      fake.rpcHandler = () => ({ data: null, error: rpcError });
+      const interaction = {
+        customId: "btn_score_val_match-1_team-b",
+        user: { id: "captain-b" },
+        guildId: "guild-1",
+        deferUpdate: vi.fn().mockResolvedValue(undefined),
+        followUp: vi.fn().mockResolvedValue(undefined),
+        editReply: vi.fn().mockResolvedValue(undefined),
+        message: { embeds: [{ title: "⏳ Score en attente de validation", description: "Alpha 2 - 1 Bravo" }] },
+        channel: { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) },
+        client: {},
+      };
+
+      await expect(ScoreService.handleButton(interaction as never)).resolves.not.toThrow();
+
+      expect(fake.tables.matches![0]!.status).toBe("COMPLETED");
+      expect(interaction.followUp).toHaveBeenCalledWith({
+        content: tBot("fr", "score.progressionFailedEphemeral"),
+        ephemeral: true,
+      });
+      expect(interaction.channel.send).toHaveBeenCalledWith(
+        tBot("fr", "score.progressionFailedNotice", { matchNumber: 1, toPing: "<@&role-to>" }),
+      );
     });
   });
 });

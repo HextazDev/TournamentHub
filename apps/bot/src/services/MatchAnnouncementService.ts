@@ -6,6 +6,7 @@ import { readTournamentDiscordConfig, renderAnnouncementTemplate, sanitizeDiscor
 import { assertChannelInGuild, isChannelInGuild } from "../utils/discordChannel";
 import { truncateDiscordText } from "../utils/discordText";
 import { DISCORD_EMBED_DESCRIPTION_MAX_LENGTH, NO_DISCORD_MENTIONS } from "../utils/discordAnnouncement";
+import { resolveOrganization } from "../utils/tenant";
 
 
 export type MatchCompletionSource = "DISCORD" | "WEB_CAPTAIN" | "WEB_STAFF" | "TO_FORCE";
@@ -235,5 +236,26 @@ export class MatchAnnouncementService {
       .setDescription(truncateDiscordText(description, DISCORD_EMBED_DESCRIPTION_MAX_LENGTH))
       .setColor(color);
     await channel.send({ embeds: [embed], allowedMentions: NO_DISCORD_MENTIONS });
+  }
+
+  /**
+   * SCR-07 (#179) : alerte TO « progression bloquée » (même ping que `score.drawMatchNotice`, SCR-06).
+   * Salon explicite, sinon salon du match/groupe/phase borné à `expectedGuildId` ; aucune alerte sans serveur actif (SEC-26).
+   */
+  public static async announceProgressionFailure(
+    match: MatchChannelRef & { match_number?: number | null },
+    channel: TextChannel | undefined,
+    discordClient: Pick<Client, "channels"> | undefined,
+    expectedGuildId: string | null | undefined,
+  ): Promise<void> {
+    const targetChannel =
+      channel ?? (expectedGuildId ? await this.resolveMatchChannel(match, discordClient, { expectedGuildId }) : undefined);
+    if (!targetChannel) return;
+
+    const lang = await getPhaseLanguage(targetChannel.guildId, match.phase_id);
+    const org = await resolveOrganization(targetChannel.guildId);
+    const toRoleId = typeof org?.discordConfig?.to_role_id === "string" ? org.discordConfig.to_role_id : null;
+    const toPing = toRoleId ? `<@&${toRoleId}>` : tBot(lang, "score.toFallback");
+    await targetChannel.send(tBot(lang, "score.progressionFailedNotice", { matchNumber: match.match_number || "?", toPing }));
   }
 }

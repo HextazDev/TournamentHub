@@ -6,7 +6,14 @@ import { LifecycleService } from "./LifecycleService";
 import { MatchAnnouncementService, type MatchChannelRef } from "./MatchAnnouncementService";
 import { tBot, getGuildLanguage, getPhaseLanguage } from "../i18n";
 import { logger } from "../utils/logger";
-import { isFinishedMatchStatus, isSyntheticDiscordId, readTournamentAutomationSettings, type PhaseSettings } from "@hub/shared";
+import {
+  BRACKET_PROGRESSION_FAILED,
+  isFinishedMatchStatus,
+  isSyntheticDiscordId,
+  readTournamentAutomationSettings,
+  type PhaseSettings,
+  type ProgressionOutcome,
+} from "@hub/shared";
 import { resolveActiveDiscordGuild, resolveOrganization } from "../utils/tenant";
 import { DomainError } from "../utils/serverError";
 
@@ -231,6 +238,33 @@ export class PhaseAdvancementService {
     options: ProgressOptions = {},
   ): Promise<void> {
     await this.executeProgressTeams(match, channel, winnerId, loserId, discordClient, options);
+  }
+
+  /**
+   * SCR-07 (#179) : progression exécutée APRÈS la persistance d'un score (force-score, report-score, bouton Discord).
+   * Le score étant déjà enregistré, un échec (RPC `assign_team_to_match`, génération suisse…) ne doit ni lever
+   * ni être passé sous silence : il est journalisé, les TO sont alertés dans le salon du match (SEC-26 : jamais si
+   * l'intégration est coupée) et l'appelant reçoit `BRACKET_PROGRESSION_FAILED` pour avertir l'utilisateur.
+   * Re-forcer le score rejoue la progression sans doublon (RPC idempotente, SWS-06).
+   */
+  public static async progressAfterScore(
+    match: ProgressMatchRef,
+    channel: TextChannel | undefined,
+    winnerId: string | null,
+    loserId: string | null,
+    discordClient?: Client,
+    options: ProgressOptions = {},
+  ): Promise<ProgressionOutcome> {
+    try {
+      await this.progressTeams(match, channel, winnerId, loserId, discordClient, options);
+      return "PROGRESSED";
+    } catch (error: unknown) {
+      logger.error(`[PhaseAdvancementService] Score du match ${match.id} enregistré mais progression du bracket en échec :`, error);
+      await MatchAnnouncementService.announceProgressionFailure(match, channel, discordClient, options.expectedGuildId).catch((err: unknown) => {
+        logger.warn(`[PhaseAdvancementService] Échec de l'alerte TO de progression bloquée pour le match ${match.id}:`, err);
+      });
+      return BRACKET_PROGRESSION_FAILED;
+    }
   }
 
   private static async executeProgressTeams(

@@ -20,6 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  BRACKET_PROGRESSION_FAILED,
   getRequiredTeamSize,
   PLAYER_IDENTIFIER_MAX_LENGTH,
   TEAM_NAME_MAX_LENGTH,
@@ -353,7 +354,13 @@ export function WebPlayerActions({
       if (!res.ok) {
         throw new Error((await readApiError(res)) ?? t("common.unknown"));
       }
-      toast.success(successMessage);
+      // SCR-07 (#179) : score validé mais passage au tour suivant en échec ➜ les TO doivent relancer la progression.
+      const payload = (await res.json()) as { progressionWarning?: string };
+      if (payload.progressionWarning === BRACKET_PROGRESSION_FAILED) {
+        toast.warning(t("playerActions.progressionWarning"));
+      } else {
+        toast.success(successMessage);
+      }
       router.refresh();
     } catch (err: unknown) {
       toast.error(t("feedback.genericError", { message: getErrorMessage(err) ?? t("common.unknown") }));

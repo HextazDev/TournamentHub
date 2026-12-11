@@ -2,7 +2,12 @@
 
 import { useState } from "react";
 import { botApiFetch } from '@/utils/api';
-import { formatRoundName, getPhaseCompletionState, type AutomationBracketProgression } from "@hub/shared";
+import {
+  BRACKET_PROGRESSION_FAILED,
+  formatRoundName,
+  getPhaseCompletionState,
+  type AutomationBracketProgression,
+} from "@hub/shared";
 
 import { useRouter } from "next/navigation";
 import { Search, Trophy, Check, X, CalendarDays, Loader2, ArrowLeft, Users, AlertCircle, FastForward } from "lucide-react";
@@ -97,8 +102,14 @@ export function PhaseMatchesClient({
         body: JSON.stringify(finalData)
       });
       if (!res.ok) throw new Error("API Error");
+      // SCR-07 (#179) : score enregistré mais passage au tour suivant en échec ➜ avertissement, pas un succès.
+      const payload = (await res.json()) as { progressionWarning?: string };
       setSelectedMatch(null);
-      toast.success(t("adminMatches.updateSuccess"));
+      if (payload.progressionWarning === BRACKET_PROGRESSION_FAILED) {
+        toast.warning(t("adminMatches.progressionWarning"));
+      } else {
+        toast.success(t("adminMatches.updateSuccess"));
+      }
       router.refresh();
     } catch (err) {
       console.error(err);
