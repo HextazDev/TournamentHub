@@ -433,7 +433,7 @@ export class PhaseAdvancementService {
                 const standingsText = standings.map((s, idx) => {
                   const t = Array.isArray(s.team) ? s.team[0] : s.team;
                   const tName = t?.name || unknownTeam;
-                  return tBot(lang, 'score.swissStandingLine', { rank: idx + 1, name: tName, points: s.points ?? 0, wins: s.wins ?? 0, played: s.played ?? 0 });
+                  return tBot(lang, 'score.swissStandingLine', { rank: idx + 1, name: tName, points: s.points, wins: s.wins, played: s.played });
                 }).join("\n");
 
                 embed.addFields({ name: tBot(lang, 'score.swissStandingsField'), value: standingsText });

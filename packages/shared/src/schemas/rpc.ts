@@ -8,7 +8,7 @@ import { z } from "zod";
 
 export const SeededPhaseTeamRowSchema = z.object({
   team_id: z.string().min(1),
-  seed: z.number().int().nullable(),
+  seed: z.number().int(),
 });
 export type SeededPhaseTeamRow = z.infer<typeof SeededPhaseTeamRowSchema>;
 export const SeededPhaseTeamRowsSchema = z.array(SeededPhaseTeamRowSchema);

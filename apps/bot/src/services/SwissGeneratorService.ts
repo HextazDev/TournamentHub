@@ -160,10 +160,7 @@ export class SwissGeneratorService {
     });
 
     // 3. Sort teams by their current points / wins descending (highest points first)
-    // SWS-08 (#184) : points / wins sont nullables (défaut 0) ; NULL = aucun point encore attribué.
-    const sortedTeams = [...phaseTeams].sort(
-      (a, b) => (b.points ?? 0) - (a.points ?? 0) || (b.wins ?? 0) - (a.wins ?? 0),
-    );
+    const sortedTeams = [...phaseTeams].sort((a, b) => b.points - a.points || b.wins - a.wins);
 
     const matchesToInsert: SwissMatchInsert[] = [];
     let matchCounter = 1;

@@ -40,15 +40,14 @@ describe("defaultCheckedInOnManualAdd — REG-09 check-in par défaut d'une équ
   });
 });
 
-// CHK-07 (#184) : `tournaments.status` est nullable en base (défaut 'DRAFT' sans NOT NULL). Une ligne au statut NULL
-// est traitée comme un tournoi non lancé et hors inscriptions : jamais de check-in implicite.
-describe("CHK-07 — statut de tournoi NULL lu depuis la base", () => {
+// CHK-07 : tournoi hors inscriptions (`DRAFT`, statut par défaut ; NULL interdit en base depuis #187).
+describe("CHK-07 — tournoi pas encore ouvert aux inscriptions", () => {
   it("CHK-07: équipe ajoutée à la main ➜ non check-in tant que la fenêtre n'est pas ouverte", () => {
-    expect(defaultCheckedInOnManualAdd({ status: null, checkin_start_at: AFTER }, NOW)).toBe(false);
+    expect(defaultCheckedInOnManualAdd({ status: "DRAFT", checkin_start_at: AFTER }, NOW)).toBe(false);
   });
 
   it("CHK-07: check-in capitaine refusé (NOT_REGISTRATION) même dans la fenêtre", () => {
-    expect(isCheckinWindowOpen({ status: null, checkin_start_at: BEFORE, checkin_end_at: AFTER }, NOW)).toEqual({
+    expect(isCheckinWindowOpen({ status: "DRAFT", checkin_start_at: BEFORE, checkin_end_at: AFTER }, NOW)).toEqual({
       open: false,
       reason: "NOT_REGISTRATION",
     });

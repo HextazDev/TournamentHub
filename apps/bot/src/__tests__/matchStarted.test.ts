@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { MATCH_INITIAL_STATUS, STANDINGS_MATCH_STATUSES, isFinishedMatchStatus, isMatchStarted, type StandingsMatch } from "@hub/shared";
+import { MATCH_INITIAL_STATUS, STANDINGS_MATCH_STATUSES, isMatchStarted, type StandingsMatch } from "@hub/shared";
 
 // Prédicat pur partagé (SCR-09) : testé sans aucun mock.
 
-function match(status: string | null, team1_score: number | null = 0, team2_score: number | null = 0): StandingsMatch {
+function match(status: string, team1_score: number | null = 0, team2_score: number | null = 0): StandingsMatch {
   return { team1_id: "a", team2_id: "b", team1_score, team2_score, status };
 }
 
@@ -36,16 +36,5 @@ describe("isMatchStarted — SCR-09", () => {
     expect(isMatchStarted({ team1_id: "a", team2_id: null, team1_score: 0, team2_score: 0, status: "BYE" })).toBe(false);
     expect(isMatchStarted({ team1_id: null, team2_id: "b", team1_score: 3, team2_score: 0, status: "COMPLETED" })).toBe(false);
     expect(isMatchStarted({ team1_id: null, team2_id: null, team1_score: 0, team2_score: 0, status: "PENDING" })).toBe(false);
-  });
-});
-
-// SCR-09 / LB-09 (#184) : `matches.status` est nullable en base (défaut 'PENDING' sans NOT NULL).
-describe("statut de match NULL lu depuis la base (#184)", () => {
-  it("SCR-09: match réel au statut NULL ➜ considéré commencé (re-seed refusé par prudence)", () => {
-    expect(isMatchStarted(match(null))).toBe(true);
-  });
-
-  it("LB-09: statut NULL ➜ jamais compté comme terminé dans le classement", () => {
-    expect(isFinishedMatchStatus(null)).toBe(false);
   });
 });

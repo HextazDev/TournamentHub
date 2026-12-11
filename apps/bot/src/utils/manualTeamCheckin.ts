@@ -3,7 +3,7 @@ import type { Tables } from "../lib/database";
 
 type TournamentRow = Tables<"tournaments">;
 
-/** #184 : colonnes lues telles que typées par le schéma (`status` est nullable en base, CHK-07). */
+/** #184 : colonnes lues telles que typées par le schéma (`status` est NOT NULL en base depuis #187, CHK-07). */
 export type ManualAddTournament = Pick<TournamentRow, "status" | "checkin_start_at"> &
   Partial<Pick<TournamentRow, "checkin_mode" | "automation_settings">>;
 

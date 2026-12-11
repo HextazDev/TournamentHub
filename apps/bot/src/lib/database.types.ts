@@ -100,7 +100,7 @@ export type Database = {
           phase_id: string;
           reported_by_team_id: string | null;
           round_number: number | null;
-          status: string | null;
+          status: string;
           team1_id: string | null;
           team1_score: number | null;
           team2_id: string | null;
@@ -120,7 +120,7 @@ export type Database = {
           phase_id: string;
           reported_by_team_id?: string | null;
           round_number?: number | null;
-          status?: string | null;
+          status?: string;
           team1_id?: string | null;
           team1_score?: number | null;
           team2_id?: string | null;
@@ -139,7 +139,7 @@ export type Database = {
           phase_id?: string;
           reported_by_team_id?: string | null;
           round_number?: number | null;
-          status?: string | null;
+          status?: string;
           team1_id?: string | null;
           team1_score?: number | null;
           team2_id?: string | null;
@@ -407,53 +407,53 @@ export type Database = {
       };
       phase_teams: {
         Row: {
-          differential: number | null;
-          draws: number | null;
-          forfeits: number | null;
+          differential: number;
+          draws: number;
+          forfeits: number;
           group_id: string | null;
           group_name: string | null;
-          losses: number | null;
+          losses: number;
           phase_id: string;
-          played: number | null;
-          points: number | null;
-          score_against: number | null;
-          score_for: number | null;
-          seed: number | null;
+          played: number;
+          points: number;
+          score_against: number;
+          score_for: number;
+          seed: number;
           team_id: string;
-          wins: number | null;
+          wins: number;
         };
         ComputedFields: never;
         Insert: {
-          differential?: number | null;
-          draws?: number | null;
-          forfeits?: number | null;
+          differential?: number;
+          draws?: number;
+          forfeits?: number;
           group_id?: string | null;
           group_name?: string | null;
-          losses?: number | null;
+          losses?: number;
           phase_id: string;
-          played?: number | null;
-          points?: number | null;
-          score_against?: number | null;
-          score_for?: number | null;
-          seed?: number | null;
+          played?: number;
+          points?: number;
+          score_against?: number;
+          score_for?: number;
+          seed: number;
           team_id: string;
-          wins?: number | null;
+          wins?: number;
         };
         Update: {
-          differential?: number | null;
-          draws?: number | null;
-          forfeits?: number | null;
+          differential?: number;
+          draws?: number;
+          forfeits?: number;
           group_id?: string | null;
           group_name?: string | null;
-          losses?: number | null;
+          losses?: number;
           phase_id?: string;
-          played?: number | null;
-          points?: number | null;
-          score_against?: number | null;
-          score_for?: number | null;
-          seed?: number | null;
+          played?: number;
+          points?: number;
+          score_against?: number;
+          score_for?: number;
+          seed?: number;
           team_id?: string;
-          wins?: number | null;
+          wins?: number;
         };
         Relationships: [
           {
@@ -699,7 +699,7 @@ export type Database = {
           player_id_type: string;
           start_at: string | null;
           start_date: string | null;
-          status: Database["public"]["Enums"]["tournament_status"] | null;
+          status: Database["public"]["Enums"]["tournament_status"];
           team_size: number | null;
           tie_breaker_method: string | null;
           updated_at: string | null;
@@ -729,7 +729,7 @@ export type Database = {
           player_id_type?: string;
           start_at?: string | null;
           start_date?: string | null;
-          status?: Database["public"]["Enums"]["tournament_status"] | null;
+          status?: Database["public"]["Enums"]["tournament_status"];
           team_size?: number | null;
           tie_breaker_method?: string | null;
           updated_at?: string | null;
@@ -758,7 +758,7 @@ export type Database = {
           player_id_type?: string;
           start_at?: string | null;
           start_date?: string | null;
-          status?: Database["public"]["Enums"]["tournament_status"] | null;
+          status?: Database["public"]["Enums"]["tournament_status"];
           team_size?: number | null;
           tie_breaker_method?: string | null;
           updated_at?: string | null;
