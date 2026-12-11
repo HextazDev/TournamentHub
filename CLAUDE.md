@@ -149,7 +149,7 @@ make dev-stop         # Arrête les conteneurs de dev
 ## 📐 Conventions TypeScript & Monorepo
 
 ### 1. Gestion des Types Partagés (`packages/shared`)
-* Toute structure de données partagée (`Tournament`, `Phase`, `Match`, `Team`, `User`) et tout schéma Zod commun doit résider dans `packages/shared/src/index.ts`.
+* Toute structure de données partagée (`Tournament`, `Phase`, `Match`, `Team`, `User`) et tout schéma Zod commun doit résider dans un module cohésif sous `packages/shared/src/domain/*.ts` ou `packages/shared/src/schemas/*.ts` (< 400 lignes par module) et être ré-exporté depuis le barrel public `packages/shared/src/index.ts`. Les utilitaires bas niveau sous `packages/shared/src/internal/` restent privés et ne doivent jamais être ré-exportés ni dépendre de `domain/` ou `schemas/`.
 * **Règle absolue** : Après chaque modification dans `packages/shared`, les fichiers `dist/index.d.ts` et `dist/index.js` doivent être régénérés. `make test`, `make lint` et `make build` le font automatiquement (cible `build-shared`) ; pour toute commande hors Makefile (`npx vitest`, `npx tsc`, IDE), lancer `npm run build --workspace=@hub/shared`.
 * Importer dans `apps/bot` et `apps/web` exclusivement via `@hub/shared`.
 
