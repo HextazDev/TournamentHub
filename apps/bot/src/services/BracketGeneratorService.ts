@@ -1,5 +1,6 @@
 import { supabase } from "../lib/supabase";
 import { DomainError } from "../utils/serverError";
+import { logger } from "../utils/logger";
 import crypto from "crypto";
 
 interface MatchData {
@@ -338,7 +339,7 @@ export class BracketGeneratorService {
       // Insert all matches
       const { error: insertError } = await supabase.from("matches").insert(allMatches);
       if (insertError) {
-        console.error("Erreur Bulk Insert Matches: ", insertError);
+        logger.error("[BracketGenerator] Erreur Bulk Insert Matches:", insertError);
         throw new Error("L'insertion de l'arbre a échoué.");
       }
 
@@ -470,7 +471,7 @@ export class BracketGeneratorService {
       .insert(flattenMatches);
 
     if (insertError) {
-      console.error("Erreur Bulk Insert Matches: ", insertError);
+      logger.error("[BracketGenerator] Erreur Bulk Insert Matches:", insertError);
       throw new Error("L'insertion de l'arbre a échoué.");
     }
 

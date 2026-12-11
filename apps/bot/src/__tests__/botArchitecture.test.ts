@@ -11,9 +11,7 @@ const sharedSrc = path.join(repoRoot, "packages/shared/src");
 
 const MAX_LINES = 600;
 // Tous les services et routeurs sont gardés, y compris ceux créés après coup ; une exception doit citer son issue.
-const SIZE_EXEMPTIONS: Record<string, string> = {
-  "routes/TournamentRouter.ts": "#182",
-};
+const SIZE_EXEMPTIONS: Record<string, string> = {};
 
 function listTsFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
