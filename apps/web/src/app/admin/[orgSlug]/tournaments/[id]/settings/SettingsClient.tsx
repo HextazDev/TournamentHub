@@ -7,7 +7,7 @@ import { botApiFetch } from '@/utils/api';
 import { CheckinTimeManager } from "./CheckinTimeManager";
 import { CompetitiveMetadataFields } from "@/components/admin/CompetitiveMetadataFields";
 
-import dayjs from "dayjs";
+import { toDateTimeLocalValue } from "@/lib/dateFormat";
 import { Save, CalendarDays, RefreshCw, MessageSquare, Shield, AlertTriangle, Gamepad2 } from "lucide-react";
 import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
@@ -198,9 +198,9 @@ export function SettingsClient({
     defaultValues: {
       ...defaultCompetitiveMetadataValues(tournament),
       automation_settings: initialAutomation,
-      start_at: tournament.start_at ? dayjs(tournament.start_at).format('YYYY-MM-DDTHH:mm') : "",
-      checkin_start_at: tournament.checkin_start_at ? dayjs(tournament.checkin_start_at).format('YYYY-MM-DDTHH:mm') : "",
-      checkin_end_at: tournament.checkin_end_at ? dayjs(tournament.checkin_end_at).format('YYYY-MM-DDTHH:mm') : "",
+      start_at: toDateTimeLocalValue(tournament.start_at),
+      checkin_start_at: toDateTimeLocalValue(tournament.checkin_start_at),
+      checkin_end_at: toDateTimeLocalValue(tournament.checkin_end_at),
       discord_registration_channel_id: discordCfg.registration_channel_id || "",
       discord_announcement_channel_id: discordCfg.announcement_channel_id || "",
       discord_checkin_channel_id: discordCfg.checkin_channel_id || "",

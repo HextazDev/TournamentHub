@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Calendar, Gamepad2, Lock, Monitor, Users } from "lucide-react";
 import type { ServerSettings, Tournament } from "@hub/shared";
 import { OrganizerCard } from "@/components/OrganizerCard";
+import { LocalizedDate } from "@/components/ui/LocalizedDate";
 import { formatGameType, formatPlatform, formatTeamSizeBadge } from "@/lib/gameType";
 import { t } from "@/i18n";
 import type { Locale } from "@/i18n/types";
@@ -68,9 +69,12 @@ export function TournamentCard({
       {showOrganizer && <OrganizerCard guildId={routeOrgSlug} profile={profile} locale={locale} compact />}
       <div className="flex items-center text-sm text-slate-500">
         <Calendar className="w-4 h-4 mr-2" />
-        {date
-          ? new Intl.DateTimeFormat(locale === "en" ? "en-US" : "fr-FR", { dateStyle: "long" }).format(new Date(date))
-          : t(locale, "common.dateNotSet")}
+        <LocalizedDate
+          value={date}
+          locale={locale}
+          options={{ dateStyle: "long" }}
+          fallback={t(locale, "common.dateNotSet")}
+        />
       </div>
     </div>
   );

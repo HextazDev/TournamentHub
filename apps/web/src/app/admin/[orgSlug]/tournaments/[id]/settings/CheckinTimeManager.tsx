@@ -9,6 +9,7 @@ import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { readTournamentAutomationSettings } from "@hub/shared";
 import { getErrorMessage, readApiError } from "@/utils/errors";
+import { useDateFormatter } from "@/lib/useDateFormatter";
 
 interface Props {
   tournament: any;
@@ -19,7 +20,7 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
   const router = useRouter();
   const { toast } = useToast();
   const { t, locale } = useTranslation();
-  const dateLocale = locale === "en" ? "en-US" : "fr-FR";
+  const formatDate = useDateFormatter(locale);
   const [loadingStop, setLoadingStop] = useState(false);
   const [showStopModal, setShowStopModal] = useState(false);
   const [now, setNow] = useState(new Date());
@@ -148,8 +149,8 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
             </p>
             <p className="text-xs text-slate-400">
               {t("adminCheckin.endScheduled", {
-                time: checkinEnd.toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit' }),
-                date: checkinEnd.toLocaleDateString(dateLocale, { dateStyle: 'medium' })
+                time: formatDate(checkinEnd, { hour: "2-digit", minute: "2-digit" }, true) ?? "",
+                date: formatDate(checkinEnd, { dateStyle: "medium" }) ?? ""
               })}
             </p>
           </div>
@@ -183,8 +184,8 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
             <p className="font-semibold text-blue-400">{t("adminCheckin.plannedNoticeTitle")}</p>
             <p>
               {t("adminCheckin.plannedNoticeText", {
-                start: checkinStart.toLocaleString(dateLocale, { dateStyle: 'short', timeStyle: 'short' }),
-                end: checkinEnd.toLocaleString(dateLocale, { dateStyle: 'short', timeStyle: 'short' })
+                start: formatDate(checkinStart, { dateStyle: "short", timeStyle: "short" }, true) ?? "",
+                end: formatDate(checkinEnd, { dateStyle: "short", timeStyle: "short" }, true) ?? ""
               })}
             </p>
             <p className="text-slate-400">{t("adminCheckin.plannedNoticeBot")}</p>
@@ -198,8 +199,8 @@ export function CheckinTimeManager({ tournament, guildId }: Props) {
           <ShieldAlert className="w-5 h-5 text-slate-500" />
           <div className="text-xs">
             {t("adminCheckin.closedNotice", {
-              date: checkinEnd.toLocaleDateString(dateLocale, { dateStyle: 'medium' }),
-              time: checkinEnd.toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit' })
+              date: formatDate(checkinEnd, { dateStyle: "medium" }) ?? "",
+              time: formatDate(checkinEnd, { hour: "2-digit", minute: "2-digit" }, true) ?? ""
             })}
           </div>
         </div>

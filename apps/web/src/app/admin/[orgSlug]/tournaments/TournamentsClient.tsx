@@ -19,6 +19,7 @@ import {
   type CreateTournamentFormValues,
 } from "@/lib/competitiveMetadataForm";
 import type { Tournament } from "@hub/shared";
+import { LocalizedDate } from "@/components/ui/LocalizedDate";
 
 interface TournamentsClientProps {
   guildId: string;
@@ -190,7 +191,7 @@ export function TournamentsClient({ guildId, tournaments, canCreate, canDelete }
                   )}
                   <div className="flex flex-wrap gap-4 text-sm text-slate-500">
                     <span>ID: {tournament.id.split('-')[0]}...</span>
-                    <span>📅 {tournament.start_at ? new Date(tournament.start_at).toLocaleDateString(locale === "en" ? "en-US" : "fr-FR") : t("adminTournaments.draft")}</span>
+                    <span>📅 <LocalizedDate value={tournament.start_at} locale={locale} options={{ dateStyle: "short" }} fallback={t("adminTournaments.draft")} /></span>
                   </div>
                 </div>
                 <div className="p-4 bg-slate-900/50">

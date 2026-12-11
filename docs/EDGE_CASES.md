@@ -223,7 +223,7 @@ Ce document consigne l'ensemble des **cas limites**, **invariants de sécurité 
 | **I18N-05** | Routes `POST /tournaments`, `PUT /tournaments/:id/settings`, `PUT /organizations/:orgId` + DB | Langue invalide (`"de"`, `""`) envoyée par le client. | `400` via `LocaleSchema` ; contrainte `CHECK (language IN ('fr','en'))` en base. | ✅ `supabase/tests/rls_access.sql` (contrainte) · 🛡️ (routes) |
 | **I18N-06** | `btn_toggle_lang_*` (`RegistrationService`) | `customId` forgé avec une langue inconnue. | `isBotLocale` ➜ repli sur `en`, jamais de cast aveugle. | 🛡️ |
 | **I18N-07** | Server Components web | Cookie `NEXT_LOCALE` falsifié. | `getServerLocale()` valide via `LocaleSchema` et retombe sur `fr` (pages migrées ; les autres pages castent encore le cookie mais `t()` retombe sur `fr`). | 🛡️ |
-| **I18N-08** | Dates des Server Components | Horaires de check-in formatés sur Vercel (UTC). | Les dates doivent être formatées avec le fuseau de l'organisateur. Actuellement affichées en UTC (décalage de 1 à 2 h pour la France). | ⚠️ |
+| **I18N-08** | Dates web (Server & Client Components) | Horaires de tournoi / check-in formatés sur le serveur (UTC) ➜ décalage de 1 à 2 h pour la France, ou erreur d'hydratation. | `formatDate` / `toDateTimeLocalValue` (`lib/dateFormat.ts`) formatent dans la locale active avec un fuseau explicite ; `<LocalizedDate>` et `useDateFormatter` rendent l'UTC explicite (« UTC », y compris pour une date seule) côté serveur et à l'hydratation, puis le fuseau du navigateur. L'abréviation du fuseau est calculée à part, car `Intl` refuse `timeZoneName` avec `dateStyle` / `timeStyle`. Date nulle / invalide ➜ fallback, jamais `Invalid Date` (`dateFormat.test.ts`, `LocalizedDate.test.ts`). | ✅ |
 
 ---
 
@@ -286,7 +286,6 @@ Ce document consigne l'ensemble des **cas limites**, **invariants de sécurité 
 
 ## 📌 Dette de Couverture Prioritaire
 
-Les lignes ⚠️ ci-dessus sont des **bugs latents connus**. Ordre de traitement recommandé :
-1. **I18N-08** : fuseau horaire des dates rendues côté serveur.
+Aucune ligne ⚠️ ouverte : toute nouvelle ligne ⚠️ doit être consignée ici avec son issue de suivi.
 
 Les lignes 🛡️ des domaines **BRK**, **SWS**, **RR** et **SCR** sont désormais couvertes par les suites de tests unitaires et e-sport (`#52`), et les mutations multi-tables `RR-01`, `REG-06`, `SCR-07` et `AUTO-03` sont garanties par RPC atomiques (`#157`).
