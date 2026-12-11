@@ -297,7 +297,7 @@ export function OrganizationMembersPanel({
             {invites.map((invite) => (
               <li key={invite.id} className="flex items-center justify-between gap-3 text-sm text-slate-300 bg-slate-900/40 border border-slate-700 rounded-lg p-3">
                 <span>
-                  {roleLabel(invite.role)} · {t("orgMembers.expiresAt", { date: formatDate(invite.expires_at, { dateStyle: "short", timeStyle: "short" }) ?? "—" })}
+                  {roleLabel(invite.role)} · {t("orgMembers.expiresAt", { date: formatDate(invite.expires_at, { dateStyle: "short", timeStyle: "short" }) ?? t("common.dateNotSet") })}
                 </span>
                 <button type="button" disabled={busy} onClick={() => mutate(`${base}/invites/${invite.id}`, { method: "DELETE" }, "orgMembers.inviteRevoked")} className="text-xs font-semibold text-red-300 hover:text-red-200">
                   {t("orgMembers.revoke")}

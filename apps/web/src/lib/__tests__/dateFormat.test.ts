@@ -36,6 +36,17 @@ describe("formatDate", () => {
     expect(formatDate(WINTER, "en", { ...TIME, timeZoneName: "short" }, "UTC")).toBe("06:30 PM UTC");
   });
 
+  it("I18N-08: dateStyle + timeStyle avec abréviation du fuseau ne lève pas d'erreur Intl", () => {
+    const DATETIME: Intl.DateTimeFormatOptions = { dateStyle: "short", timeStyle: "short" };
+    expect(formatDate(WINTER, "fr", DATETIME, "Europe/Paris", true)).toBe("15/01/2026 19:30 UTC+1");
+    expect(formatDate(SUMMER, "fr", DATETIME, "Europe/Paris", true)).toBe("15/07/2026 20:30 UTC+2");
+    expect(formatDate(WINTER, "en", DATETIME, "UTC", true)).toBe("1/15/26, 6:30 PM UTC");
+  });
+
+  it("I18N-08: timeZoneName passé avec dateStyle est traité comme l'abréviation demandée", () => {
+    expect(formatDate(WINTER, "fr", { dateStyle: "medium", timeZoneName: "short" }, "UTC")).toBe("15 janv. 2026 UTC");
+  });
+
   it("I18N-08: date absente ou invalide ➜ null, jamais « Invalid Date »", () => {
     expect(formatDate(null, "fr", TIME, "UTC")).toBeNull();
     expect(formatDate(undefined, "fr", TIME, "UTC")).toBeNull();

@@ -26,17 +26,11 @@ export function useDateFormatter(locale: Locale) {
   const hydrated = useHydrated();
   return useCallback(
     (value: DateInput, options: Intl.DateTimeFormatOptions, showTimeZone = false): string | null =>
-      formatDate(
-        value,
-        locale,
-        // Sans hydratation, l'heure UTC est toujours suivie de « UTC » pour ne pas être prise pour une heure locale.
-        showTimeZone || (!hydrated && hasTimeComponent(options)) ? { ...options, timeZoneName: "short" } : options,
-        hydrated ? undefined : "UTC",
-      ),
+      // Avant l'hydratation, une date UTC est toujours suivie de « UTC » : ni l'heure
+      // ni le jour (décalé près de minuit) ne doivent être pris pour l'heure locale.
+      hydrated
+        ? formatDate(value, locale, options, undefined, showTimeZone)
+        : formatDate(value, locale, options, "UTC", true),
     [hydrated, locale],
   );
-}
-
-function hasTimeComponent(options: Intl.DateTimeFormatOptions): boolean {
-  return Boolean(options.timeStyle || options.hour || options.minute);
 }
