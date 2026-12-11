@@ -23,8 +23,9 @@ import {
   getRequiredTeamSize,
   PLAYER_IDENTIFIER_MAX_LENGTH,
   TEAM_NAME_MAX_LENGTH,
+  toLegacyCheckinMode,
   WEB_TEAM_MEMBERS_MAX,
-  type CheckinMode,
+  type AutomationCheckinMode,
   type ParticipationMode,
   type PlayerIdType,
 } from "@hub/shared";
@@ -52,8 +53,8 @@ export type { CaptainTeamInfo, CaptainTeamMember };
 
 export interface CaptainMatch {
   id: string;
-  /** TO_REPORT : à déclarer ; TO_VALIDATE : score adverse à valider ou contester ; WAITING_OPPONENT ; CONTESTED : arbitrage. */
-  state: "TO_REPORT" | "TO_VALIDATE" | "WAITING_OPPONENT" | "CONTESTED";
+  /** TO_REPORT : à déclarer ; TO_VALIDATE : score adverse à valider ou contester ; WAITING_OPPONENT ; WAITING_TO_APPROVAL ; CONTESTED : arbitrage. */
+  state: "TO_REPORT" | "TO_VALIDATE" | "WAITING_OPPONENT" | "WAITING_TO_APPROVAL" | "CONTESTED";
   team1_name: string;
   team2_name: string;
   team1_score: number;
@@ -65,7 +66,7 @@ export function WebPlayerActions({
   status,
   isRegistrationOpen,
   canCheckinNow,
-  checkinMode = "ENABLED",
+  automationCheckinMode = "REQUIRED_AUTO",
   participationMode = "TEAM",
   teamSize = null,
   playerIdType = "NONE",
@@ -79,7 +80,7 @@ export function WebPlayerActions({
   status: string;
   isRegistrationOpen: boolean;
   canCheckinNow: boolean;
-  checkinMode?: CheckinMode;
+  automationCheckinMode?: AutomationCheckinMode;
   participationMode?: ParticipationMode;
   teamSize?: number | null;
   playerIdType?: PlayerIdType;
@@ -90,6 +91,7 @@ export function WebPlayerActions({
   captainMatch: CaptainMatch | null;
 }) {
   const { t } = useTranslation();
+  const checkinMode = toLegacyCheckinMode(automationCheckinMode);
   const { toast } = useToast();
   const router = useRouter();
 
@@ -572,6 +574,12 @@ export function WebPlayerActions({
                         {t("playerActions.checkedInBadge")}
                       </span>
                     )}
+                    {!captainTeam.is_checked_in && automationCheckinMode === "REQUIRED_MANUAL" && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2.5 py-0.5 text-xs font-medium text-indigo-200">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        {t("playerActions.manualCheckinNotice")}
+                      </span>
+                    )}
                     {isTeamMode && requiredTeamSize !== null && (
                       isRosterIncomplete ? (
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-xs font-semibold text-amber-300">
@@ -805,6 +813,12 @@ export function WebPlayerActions({
             <p className="flex items-center gap-2 text-sm text-slate-300">
               <Clock className="w-4 h-4 text-blue-400" />
               {t("playerActions.waitingOpponent")}
+            </p>
+          )}
+          {captainMatch.state === "WAITING_TO_APPROVAL" && (
+            <p className="flex items-center gap-2 text-sm text-amber-300">
+              <Shield className="w-4 h-4 text-amber-400" />
+              {t("playerActions.waitingToApprovalNotice")}
             </p>
           )}
           {captainMatch.state === "CONTESTED" && (

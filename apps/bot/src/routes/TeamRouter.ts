@@ -35,7 +35,7 @@ teamRouter.post("/", bodyTournamentScope, async (req, res) => {
 
     const { data: tournament, error: tournamentError } = await supabase
       .from("tournaments")
-      .select("status, checkin_start_at, checkin_mode")
+      .select("status, checkin_start_at, checkin_mode, automation_settings")
       .eq("id", tournament_id)
       .single();
     if (tournamentError || !tournament) {

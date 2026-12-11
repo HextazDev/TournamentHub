@@ -578,5 +578,42 @@ BEGIN
   END;
 END $$;
 
+-- #21 : contrainte CHECK sur tournaments.automation_settings (défaut 100% AUTO et valeurs invalides rejetées).
+DO $$
+DECLARE
+  v_auto JSONB;
+BEGIN
+  INSERT INTO tournaments (organization_id, name)
+  VALUES ('00000000-0000-0000-0000-000000000011', 'Auto Default #21')
+  RETURNING automation_settings INTO v_auto;
+
+  IF v_auto->>'registration_mode' <> 'AUTO'
+     OR v_auto->>'checkin_mode' <> 'REQUIRED_AUTO'
+     OR v_auto->>'score_validation' <> 'CAPTAINS_REPORT'
+     OR v_auto->>'bracket_progression' <> 'AUTO' THEN
+    RAISE EXCEPTION '#21: défaut automation_settings inattendu: %', v_auto;
+  END IF;
+
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, automation_settings)
+    VALUES (
+      '00000000-0000-0000-0000-000000000011',
+      'Bad Automation #21',
+      '{"registration_mode":"INVALID","checkin_mode":"REQUIRED_AUTO","score_validation":"CAPTAINS_REPORT","bracket_progression":"AUTO"}'::jsonb
+    );
+    RAISE EXCEPTION '#21: automation_settings invalide accepté sur tournaments';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+
+  BEGIN
+    INSERT INTO tournaments (organization_id, name, automation_settings)
+    VALUES ('00000000-0000-0000-0000-000000000011', 'Bad Automation Type #21', '[]'::jsonb);
+    RAISE EXCEPTION '#21: automation_settings non-objet accepté sur tournaments';
+  EXCEPTION WHEN check_violation THEN
+    NULL;
+  END;
+END $$;
+
 SELECT 'RLS OK' AS result;
 ROLLBACK;

@@ -24,14 +24,19 @@ import {
 import {
   DISCORD_TEMPLATE_MAX_LENGTH,
   isDiscordSnowflake,
+  readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   resolveEffectiveDiscordModalMode,
+  toLegacyCheckinMode,
+  TournamentAutomationSettingsSchema,
   type DiscordModuleKey,
   type DiscordModulesConfig,
   type DiscordRegistrationModalMode,
   type DiscordTemplateKey,
   type Tournament,
+  type TournamentAutomationSettings,
 } from "@hub/shared";
+import { AutomationSettingsSection } from "@/components/admin/AutomationSettingsSection";
 import {
   DiscordModularSettings,
   type DiscordTemplatesFormState,
@@ -44,7 +49,7 @@ interface DiscordOption {
 }
 
 type SettingsFormValues = CompetitiveMetadataFormValues & {
-  checkin_mode: string;
+  automation_settings: TournamentAutomationSettings;
   start_at: string;
   checkin_start_at: string;
   checkin_end_at: string;
@@ -133,13 +138,14 @@ export function SettingsClient({
   }, [guildId, discordGuildId, discordEnabled, tournament.id, t]);
 
   const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
+  const initialAutomation = readTournamentAutomationSettings(tournament);
 
   const settingsSchema = useMemo(
     () =>
       z
         .object({
           ...competitiveMetadataBaseShape,
-          checkin_mode: z.string(),
+          automation_settings: TournamentAutomationSettingsSchema,
           start_at: z.string(),
           checkin_start_at: z.string(),
           checkin_end_at: z.string(),
@@ -191,7 +197,7 @@ export function SettingsClient({
     resolver: zodResolver(settingsSchema),
     defaultValues: {
       ...defaultCompetitiveMetadataValues(tournament),
-      checkin_mode: tournament.checkin_mode || "ENABLED",
+      automation_settings: initialAutomation,
       start_at: tournament.start_at ? dayjs(tournament.start_at).format('YYYY-MM-DDTHH:mm') : "",
       checkin_start_at: tournament.checkin_start_at ? dayjs(tournament.checkin_start_at).format('YYYY-MM-DDTHH:mm') : "",
       checkin_end_at: tournament.checkin_end_at ? dayjs(tournament.checkin_end_at).format('YYYY-MM-DDTHH:mm') : "",
@@ -213,8 +219,9 @@ export function SettingsClient({
     },
   });
 
-  const checkinMode = useWatch({ control, name: "checkin_mode" });
-  const isCheckinDisabled = checkinMode === "DISABLED";
+  const automationSettings = useWatch({ control, name: "automation_settings" });
+  const isCheckinDisabled = automationSettings.checkin_mode === "DISABLED";
+  const isCheckinManual = automationSettings.checkin_mode === "REQUIRED_MANUAL";
   const selectedGamePreset = useWatch({ control, name: "game_preset" });
   const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
   const selectedTeamSizeRaw = useWatch({ control, name: "team_size" });
@@ -252,6 +259,8 @@ export function SettingsClient({
         participation_mode: competitivePayload.participation_mode,
         team_size: competitivePayload.team_size,
       });
+      const legacyCheckinMode = toLegacyCheckinMode(data.automation_settings.checkin_mode);
+      const hideCheckinDates = data.automation_settings.checkin_mode !== "REQUIRED_AUTO";
 
       const res = await botApiFetch(`/api/tournaments/${tournament.id}/settings`, {
         method: 'PUT',
@@ -259,13 +268,14 @@ export function SettingsClient({
         body: JSON.stringify({
           guildId,
           ...competitivePayload,
-          checkin_mode: data.checkin_mode,
+          checkin_mode: legacyCheckinMode,
+          automation_settings: data.automation_settings,
           start_at: data.start_at ? new Date(data.start_at).toISOString() : null,
-          checkin_start_at: isCheckinDisabled || !data.checkin_start_at ? null : new Date(data.checkin_start_at).toISOString(),
-          checkin_end_at: isCheckinDisabled || !data.checkin_end_at ? null : new Date(data.checkin_end_at).toISOString(),
+          checkin_start_at: hideCheckinDates || !data.checkin_start_at ? null : new Date(data.checkin_start_at).toISOString(),
+          checkin_end_at: hideCheckinDates || !data.checkin_end_at ? null : new Date(data.checkin_end_at).toISOString(),
           discord_registration_channel_id: data.discord_registration_channel_id || null,
           discord_announcement_channel_id: data.discord_announcement_channel_id || null,
-          discord_checkin_channel_id: isCheckinDisabled ? null : (data.discord_checkin_channel_id || null),
+          discord_checkin_channel_id: legacyCheckinMode === "DISABLED" ? null : (data.discord_checkin_channel_id || null),
           // Sans droit sur les rôles, ils ne sont pas envoyés : le bot conserve les valeurs enregistrées.
           ...(canManageRoles
             ? { discord_captain_role_id: data.discord_captain_role_id || null, discord_to_role_id: data.discord_to_role_id || null }
@@ -324,7 +334,14 @@ export function SettingsClient({
         </div>
       )}
 
-      <CheckinTimeManager tournament={{ ...tournament, checkin_mode: checkinMode }} guildId={guildId} />
+      <CheckinTimeManager
+        tournament={{
+          ...tournament,
+          checkin_mode: toLegacyCheckinMode(automationSettings.checkin_mode),
+          automation_settings: automationSettings,
+        }}
+        guildId={guildId}
+      />
 
       <form onSubmit={handleSubmit(onSubmit)} className="bg-slate-800 rounded-xl p-8 border border-slate-700 space-y-6 shadow-xl">
         <div className="space-y-4 pb-6 border-b border-slate-700/80">
@@ -347,21 +364,14 @@ export function SettingsClient({
           />
         </div>
 
+        <AutomationSettingsSection
+          value={automationSettings}
+          onChange={(next) => setValue("automation_settings", next, { shouldDirty: true })}
+        />
+
         <h2 className="text-xl font-bold text-white mb-4">{t("adminSettingsPage.datesSection")}</h2>
 
         <div className="space-y-6">
-          <div className="space-y-2">
-            <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.checkinModeLabel")}</label>
-            <select
-              {...register("checkin_mode")}
-              className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
-            >
-              <option value="ENABLED">{t("adminSettingsPage.checkinModeEnabled")}</option>
-              <option value="DISABLED">{t("adminSettingsPage.checkinModeDisabled")}</option>
-            </select>
-            <p className="text-xs text-slate-400">{t("adminSettingsPage.checkinModeDescription")}</p>
-          </div>
-
           <div className="space-y-3">
             <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.startDate")}</label>
             <input
@@ -374,6 +384,10 @@ export function SettingsClient({
           {isCheckinDisabled ? (
             <div className="bg-purple-950/20 border border-purple-900/40 rounded-xl p-4 text-xs text-purple-300">
               {t("adminSettingsPage.checkinDatesNotRequired")}
+            </div>
+          ) : isCheckinManual ? (
+            <div className="bg-amber-950/20 border border-amber-900/40 rounded-xl p-4 text-xs text-amber-300">
+              {t("adminSettingsPage.checkinDatesManualNotRequired")}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

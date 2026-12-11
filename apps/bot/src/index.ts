@@ -16,6 +16,7 @@ import {
 } from "./middleware/auth";
 import { invalidateGuildAccess, invalidateMemberAccess } from "./services/MemberAccessService";
 import { resolveOrganization, runWithRequestTenantCache } from "./utils/tenant";
+import { isCheckinWindowOpen } from "./utils/manualTeamCheckin";
 import { supabase } from "./lib/supabase";
 import { verifyTeamRosterForCheckin } from "./services/RosterCheckinService";
 import { tBot, getGuildLanguage } from "./i18n";
@@ -295,7 +296,7 @@ const bootstrap = async () => {
             const { data: currentTournament } = org?.discordEnabled
               ? await supabase
                   .from("tournaments")
-                  .select("id, participation_mode, team_size")
+                  .select("id, status, checkin_start_at, checkin_end_at, participation_mode, team_size, checkin_mode, automation_settings")
                   .eq("organization_id", org.id)
                   .order("created_at", { ascending: false })
                   .limit(1)
@@ -307,6 +308,27 @@ const bootstrap = async () => {
             if (!currentTournament) {
               return interaction.reply({
                 content: tBot(lang, "checkin.noTournament"),
+                ephemeral: true,
+              });
+            }
+
+            // ARC-01 / AUTO-03 : règle unifiée d'ouverture de la fenêtre de check-in (parité Discord & Web).
+            const windowCheck = isCheckinWindowOpen(currentTournament);
+            if (!windowCheck.open) {
+              if (windowCheck.reason === "DISABLED") {
+                return interaction.reply({
+                  content: tBot(lang, "checkin.disabled"),
+                  ephemeral: true,
+                });
+              }
+              if (windowCheck.reason === "MANUAL_ONLY") {
+                return interaction.reply({
+                  content: tBot(lang, "checkin.manualOnly"),
+                  ephemeral: true,
+                });
+              }
+              return interaction.reply({
+                content: tBot(lang, "checkin.closedContent"),
                 ephemeral: true,
               });
             }

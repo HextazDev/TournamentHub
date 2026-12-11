@@ -4,6 +4,7 @@ import { supabase } from "../lib/supabase";
 import { BracketGeneratorService } from "../services/BracketGeneratorService";
 import { RoundRobinGeneratorService } from "../services/RoundRobinGeneratorService";
 import { LifecycleService } from "../services/LifecycleService";
+import { ScoreService } from "../services/ScoreService";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { getAuthenticatedGuildId, getTournamentScope, verifyPhaseOrganization, verifyTournamentOrganization, resolveOrganization } from "../utils/tenant";
 import { requireTournamentScope, tournamentFrom } from "../middleware/auth";
@@ -264,5 +265,29 @@ phaseRouter.post("/:id/sync", phaseScope, async (req, res) => {
     res.status(200).json({ message: 'Salons Discord générés avec succès' });
   } catch (error: unknown) {
     sendServerError(res, error, "PhaseRouter.sync");
+  }
+});
+
+// AUTO-05 (#21) : Avancement manuel de la phase par un arbitre / TO (bracket_progression = MANUAL ou rattrapage).
+phaseRouter.post("/:id/advance", phaseScope, async (req, res) => {
+  try {
+    const phaseId = req.params.id;
+    const authGuildId = getAuthenticatedGuildId(req);
+    if (!authGuildId || !(await verifyPhaseOrganization(phaseId, authGuildId))) {
+      return res.status(403).json({ error: "Accès refusé : cette phase n'appartient pas à votre serveur." });
+    }
+
+    const org = await resolveOrganization(authGuildId);
+    const activeGuildId = org?.discordEnabled ? org.discordGuildId : null;
+    const discordClient = activeGuildId ? req.app.locals.discordClient : undefined;
+
+    const result = await ScoreService.advancePhase(phaseId, {
+      expectedGuildId: activeGuildId,
+      ...(discordClient ? { discordClient } : {}),
+    });
+
+    return res.status(200).json(result);
+  } catch (error: unknown) {
+    sendServerError(res, error, "PhaseRouter.advance");
   }
 });

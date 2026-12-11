@@ -5,6 +5,7 @@ import {
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
 } from "discord.js";
+import { readTournamentAutomationSettings } from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import { tBot, discordLocalizations, resolveDiscordFallbackLocale, type BotLocale } from "../i18n";
 import { resolveOrganization, unwrapSingle, type ResolvedOrganization } from "../utils/tenant";
@@ -20,6 +21,8 @@ interface JoinedTournament {
   id: string;
   organization_id: string;
   status: string;
+  checkin_mode?: string | null;
+  automation_settings?: unknown;
 }
 
 interface CaptainTeamRow {
@@ -117,7 +120,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
 
   // 2. Requêtes jointes sans N+1 ni interpolation `.or()` (SEC-43), bornées aux tournois ACTIVE de l'organisation
   const matchSelect =
-    "id, round_number, match_number, team1_id, team2_id, team1_score, team2_score, status, reported_by_team_id, team1:team1_id(name), team2:team2_id(name), phases!inner(name, tournaments!inner(id, organization_id, status))";
+    "id, round_number, match_number, team1_id, team2_id, team1_score, team2_score, status, reported_by_team_id, team1:team1_id(name), team2:team2_id(name), phases!inner(name, tournaments!inner(id, organization_id, status, checkin_mode, automation_settings))";
 
   const queryMatchesBySlot = (slot: "team1_id" | "team2_id") =>
     supabase
@@ -203,8 +206,12 @@ export async function execute(interaction: ChatInputCommandInteraction) {
         score1: match.team1_score ?? 0,
         score2: match.team2_score ?? 0,
       };
-      description =
-        match.reported_by_team_id === myTeamId
+      const tourney = unwrapSingle(phase?.tournaments);
+      const isToApprovalOnly =
+        tourney !== undefined && readTournamentAutomationSettings(tourney).score_validation === "TO_APPROVAL_ONLY";
+      description = isToApprovalOnly
+        ? tBot(lang, "score.matchOptionWaitingTo", scoreParams)
+        : match.reported_by_team_id === myTeamId
           ? tBot(lang, "score.matchOptionWaitingOpponent", scoreParams)
           : tBot(lang, "score.matchOptionToValidate", scoreParams);
     } else {

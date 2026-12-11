@@ -165,6 +165,186 @@ export type Locale = z.infer<typeof LocaleSchema>;
 export const CheckinModeSchema = z.enum(["ENABLED", "DISABLED"]);
 export type CheckinMode = z.infer<typeof CheckinModeSchema>;
 
+// Moteur d'automatisation granulaire par tournoi (tournaments.automation_settings, #21)
+export const AUTOMATION_REGISTRATION_MODES = ["AUTO", "MANUAL"] as const;
+export const AutomationRegistrationModeSchema = z.enum(AUTOMATION_REGISTRATION_MODES);
+export type AutomationRegistrationMode = z.infer<typeof AutomationRegistrationModeSchema>;
+
+export const AUTOMATION_CHECKIN_MODES = ["REQUIRED_AUTO", "REQUIRED_MANUAL", "DISABLED"] as const;
+export const AutomationCheckinModeSchema = z.enum(AUTOMATION_CHECKIN_MODES);
+export type AutomationCheckinMode = z.infer<typeof AutomationCheckinModeSchema>;
+
+export const AUTOMATION_SCORE_VALIDATION_MODES = ["CAPTAINS_REPORT", "TO_APPROVAL_ONLY"] as const;
+export const AutomationScoreValidationSchema = z.enum(AUTOMATION_SCORE_VALIDATION_MODES);
+export type AutomationScoreValidation = z.infer<typeof AutomationScoreValidationSchema>;
+
+export const AUTOMATION_BRACKET_PROGRESSION_MODES = ["AUTO", "MANUAL"] as const;
+export const AutomationBracketProgressionSchema = z.enum(AUTOMATION_BRACKET_PROGRESSION_MODES);
+export type AutomationBracketProgression = z.infer<typeof AutomationBracketProgressionSchema>;
+
+export const TournamentAutomationSettingsSchema = z
+  .object({
+    registration_mode: AutomationRegistrationModeSchema,
+    checkin_mode: AutomationCheckinModeSchema,
+    score_validation: AutomationScoreValidationSchema,
+    bracket_progression: AutomationBracketProgressionSchema,
+  })
+  .strict();
+
+export const TournamentAutomationSettingsPatchSchema = TournamentAutomationSettingsSchema.partial().strict();
+
+export type TournamentAutomationSettings = z.infer<typeof TournamentAutomationSettingsSchema>;
+export type TournamentAutomationSettingsPatch = z.infer<typeof TournamentAutomationSettingsPatchSchema>;
+
+export const AUTOMATION_PRESET_AUTO: Readonly<TournamentAutomationSettings> = Object.freeze({
+  registration_mode: "AUTO",
+  checkin_mode: "REQUIRED_AUTO",
+  score_validation: "CAPTAINS_REPORT",
+  bracket_progression: "AUTO",
+});
+
+export const AUTOMATION_PRESET_MANUAL: Readonly<TournamentAutomationSettings> = Object.freeze({
+  registration_mode: "MANUAL",
+  checkin_mode: "REQUIRED_MANUAL",
+  score_validation: "TO_APPROVAL_ONLY",
+  bracket_progression: "MANUAL",
+});
+
+export const DEFAULT_TOURNAMENT_AUTOMATION_SETTINGS: Readonly<TournamentAutomationSettings> = AUTOMATION_PRESET_AUTO;
+
+export type AutomationPreset = "AUTO" | "MANUAL" | "CUSTOM";
+
+/** Détermine si une configuration d'automatisation correspond à un preset rapide ou personnalisé (#21). */
+export function detectAutomationPreset(settings: TournamentAutomationSettings): AutomationPreset {
+  if (
+    settings.registration_mode === AUTOMATION_PRESET_AUTO.registration_mode &&
+    settings.checkin_mode === AUTOMATION_PRESET_AUTO.checkin_mode &&
+    settings.score_validation === AUTOMATION_PRESET_AUTO.score_validation &&
+    settings.bracket_progression === AUTOMATION_PRESET_AUTO.bracket_progression
+  ) {
+    return "AUTO";
+  }
+  if (
+    settings.registration_mode === AUTOMATION_PRESET_MANUAL.registration_mode &&
+    settings.checkin_mode === AUTOMATION_PRESET_MANUAL.checkin_mode &&
+    settings.score_validation === AUTOMATION_PRESET_MANUAL.score_validation &&
+    settings.bracket_progression === AUTOMATION_PRESET_MANUAL.bracket_progression
+  ) {
+    return "MANUAL";
+  }
+  return "CUSTOM";
+}
+
+/**
+ * AUTO-01 (#21) : Lecture défensive et rétrocompatible de `tournaments.automation_settings`.
+ * Toute clé absente ou invalide retombe sur le preset 100% Automatique, tout en respectant
+ * la colonne historique `tournaments.checkin_mode === "DISABLED"` (#15).
+ */
+export function readTournamentAutomationSettings(tournament: {
+  automation_settings?: unknown;
+  checkin_mode?: unknown;
+}): TournamentAutomationSettings {
+  const raw = tournament.automation_settings;
+  const record = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const fallbackCheckinMode: AutomationCheckinMode =
+    tournament.checkin_mode === "DISABLED" ? "DISABLED" : AUTOMATION_PRESET_AUTO.checkin_mode;
+
+  const reg = AutomationRegistrationModeSchema.safeParse(record.registration_mode);
+  const chk = AutomationCheckinModeSchema.safeParse(record.checkin_mode);
+  const score = AutomationScoreValidationSchema.safeParse(record.score_validation);
+  const bracket = AutomationBracketProgressionSchema.safeParse(record.bracket_progression);
+
+  return {
+    registration_mode: reg.success ? reg.data : AUTOMATION_PRESET_AUTO.registration_mode,
+    checkin_mode: chk.success ? chk.data : fallbackCheckinMode,
+    score_validation: score.success ? score.data : AUTOMATION_PRESET_AUTO.score_validation,
+    bracket_progression: bracket.success ? bracket.data : AUTOMATION_PRESET_AUTO.bracket_progression,
+  };
+}
+
+/** Convertit un mode de check-in granulaire en colonne historique `tournaments.checkin_mode` (#15). */
+export function toLegacyCheckinMode(mode: AutomationCheckinMode): CheckinMode {
+  return mode === "DISABLED" ? "DISABLED" : "ENABLED";
+}
+
+/**
+ * AUTO-01 (#21) : Fusionne un patch `automation_settings` et/ou un `checkin_mode` historique,
+ * garantissant une synchronisation bidirectionnelle entre les deux colonnes.
+ */
+export function mergeTournamentAutomationSettings(
+  current: { automation_settings?: unknown; checkin_mode?: unknown },
+  patch?: TournamentAutomationSettingsPatch,
+  legacyCheckinMode?: CheckinMode,
+): { automation_settings: TournamentAutomationSettings; checkin_mode: CheckinMode } {
+  const base = readTournamentAutomationSettings(current);
+  let nextCheckinMode: AutomationCheckinMode = base.checkin_mode;
+
+  if (patch?.checkin_mode !== undefined) {
+    nextCheckinMode = patch.checkin_mode;
+  } else if (legacyCheckinMode === "DISABLED") {
+    nextCheckinMode = "DISABLED";
+  } else if (legacyCheckinMode === "ENABLED" && base.checkin_mode === "DISABLED") {
+    nextCheckinMode = "REQUIRED_AUTO";
+  }
+
+  const nextSettings: TournamentAutomationSettings = {
+    registration_mode: patch?.registration_mode ?? base.registration_mode,
+    checkin_mode: nextCheckinMode,
+    score_validation: patch?.score_validation ?? base.score_validation,
+    bracket_progression: patch?.bracket_progression ?? base.bracket_progression,
+  };
+
+  return {
+    automation_settings: nextSettings,
+    checkin_mode: toLegacyCheckinMode(nextSettings.checkin_mode),
+  };
+}
+
+export interface RegistrationOpenTournament {
+  status?: string | null;
+  is_registration_open?: boolean | null;
+  start_at?: string | null;
+  start_date?: string | null;
+  checkin_start_at?: string | null;
+  checkin_mode?: unknown;
+  automation_settings?: unknown;
+}
+
+/**
+ * AUTO-02 (#21) : Règle canonique unique d'ouverture des inscriptions (Discord, API Web et UI).
+ * - Un tournoi hors `DRAFT`/`REGISTRATION` est toujours fermé.
+ * - `is_registration_open` doit être explicitement `true` (fail-closed : `false` ou `null` = fermé,
+ *   y compris en mode `AUTO` lorsqu'un TO ferme manuellement les inscriptions).
+ * - En mode `registration_mode = AUTO`, l'arrivée de `checkin_start_at` ou `start_at`/`start_date`
+ *   clôt automatiquement les inscriptions. En `MANUAL`, les dates ne bloquent pas.
+ */
+export function isTournamentRegistrationOpen(
+  tournament: RegistrationOpenTournament,
+  now: Date = new Date(),
+): boolean {
+  if (tournament.status !== "DRAFT" && tournament.status !== "REGISTRATION") {
+    return false;
+  }
+  if (tournament.is_registration_open !== true) {
+    return false;
+  }
+  const automation = readTournamentAutomationSettings(tournament);
+  if (automation.registration_mode === "MANUAL") {
+    return true;
+  }
+  const nowMs = now.getTime();
+  const checkinStartMs = tournament.checkin_start_at ? new Date(tournament.checkin_start_at).getTime() : Number.NaN;
+  if (!Number.isNaN(checkinStartMs) && nowMs >= checkinStartMs) {
+    return false;
+  }
+  const startRaw = tournament.start_at ?? tournament.start_date;
+  const startMs = startRaw ? new Date(startRaw).getTime() : Number.NaN;
+  if (!Number.isNaN(startMs) && nowMs >= startMs) {
+    return false;
+  }
+  return true;
+}
+
 // Plafond de génération d'équipes fictives (back-office de test) : borne l'UI et l'API bot.
 export const MAX_FAKE_TEAMS = 64;
 
@@ -571,6 +751,7 @@ export interface Tournament {
   player_id_required?: boolean;
   language: Locale;
   checkin_mode?: CheckinMode;
+  automation_settings?: TournamentAutomationSettings | null;
   start_at?: string | null;
   start_date?: string | null;
   is_registration_open?: boolean | null;
@@ -994,6 +1175,7 @@ export const CreateTournamentSchema = z
     player_id_required: z.boolean().default(false),
     language: LocaleSchema.optional(),
     checkin_mode: CheckinModeSchema.default("ENABLED"),
+    automation_settings: TournamentAutomationSettingsPatchSchema.optional(),
     start_at: NullableDateInput.optional(),
     checkin_start_at: NullableDateInput.optional(),
     checkin_end_at: NullableDateInput.optional(),
@@ -1023,16 +1205,24 @@ export const CreateTournamentSchema = z
       }
     }
   })
-  .transform((data) => ({
-    ...data,
-    team_size: data.participation_mode === "FFA" ? null : (data.team_size ?? null),
-    match_format_summary: data.match_format_summary ?? null,
-    ...normalizeTournamentPlayerIdFields({
-      player_id_type: data.player_id_type,
-      player_id_label: data.player_id_label,
-      player_id_required: data.player_id_required,
-    }),
-  }));
+  .transform((data) => {
+    const mergedAutomation = mergeTournamentAutomationSettings(
+      {},
+      data.automation_settings,
+      data.checkin_mode,
+    );
+    return {
+      ...data,
+      team_size: data.participation_mode === "FFA" ? null : (data.team_size ?? null),
+      match_format_summary: data.match_format_summary ?? null,
+      ...normalizeTournamentPlayerIdFields({
+        player_id_type: data.player_id_type,
+        player_id_label: data.player_id_label,
+        player_id_required: data.player_id_required,
+      }),
+      ...mergedAutomation,
+    };
+  });
 export type CreateTournamentInput = z.infer<typeof CreateTournamentSchema>;
 
 /** Corps validé à la frontière de PUT /api/tournaments/:id/settings (AUD-DAT-01) : seuls les champs fournis sont modifiés. */
@@ -1047,6 +1237,7 @@ export const UpdateTournamentSettingsSchema = z
     player_id_label: NullablePlayerIdLabelInput.optional(),
     player_id_required: z.boolean().optional(),
     checkin_mode: CheckinModeSchema.optional(),
+    automation_settings: TournamentAutomationSettingsPatchSchema.optional(),
     start_at: NullableDateInput.optional(),
     checkin_start_at: NullableDateInput.optional(),
     checkin_end_at: NullableDateInput.optional(),
@@ -1325,20 +1516,11 @@ export const WebUpdateRosterSchema = z.object({
 });
 export type WebUpdateRosterInput = z.infer<typeof WebUpdateRosterSchema>;
 
-/** Corps de `PUT /api/tournaments/:id/settings` (mise à jour des paramètres du tournoi, #15). */
-export const TournamentSettingsUpdateSchema = z.object({
-  start_at: z.string().optional().nullable(),
-  checkin_start_at: z.string().optional().nullable(),
-  checkin_end_at: z.string().optional().nullable(),
-  checkin_mode: CheckinModeSchema.default("ENABLED"),
-  discord_registration_channel_id: z.string().optional().nullable(),
-  discord_announcement_channel_id: z.string().optional().nullable(),
-  discord_checkin_channel_id: z.string().optional().nullable(),
-  discord_captain_role_id: z.string().optional().nullable(),
-  discord_to_role_id: z.string().optional().nullable(),
-  language: LocaleSchema.optional().nullable(),
+/** Corps de `POST /api/tournaments/:id/registrations` (ouverture / fermeture des inscriptions, AUTO-02). */
+export const TournamentRegistrationActionSchema = z.object({
+  action: z.enum(["open", "close"]),
 });
-export type TournamentSettingsUpdateInput = z.infer<typeof TournamentSettingsUpdateSchema>;
+export type TournamentRegistrationActionInput = z.infer<typeof TournamentRegistrationActionSchema>;
 
 export const ReportScoreSchema = z.object({
   match_id: z.string().uuid(),
@@ -1546,6 +1728,56 @@ export const STANDINGS_MATCH_STATUSES = ["COMPLETED", "FF", "BYE"] as const;
  */
 export function isFinishedMatchStatus(status: string): boolean {
   return (STANDINGS_MATCH_STATUSES as readonly string[]).includes(status);
+}
+
+export interface PhaseCompletionInput {
+  format?: string | null;
+  settings?: { swiss_rounds_count?: number | null } | Record<string, unknown> | null;
+}
+
+export interface PhaseCompletionMatch {
+  status: string;
+  round_number?: number | null;
+}
+
+export interface PhaseCompletionState {
+  totalMatches: number;
+  completedMatches: number;
+  currentRound: number;
+  maxRounds: number | null;
+  isFinished: boolean;
+}
+
+/**
+ * AUTO-05 (#21) : Calcule l'avancement réel d'une phase (brackets, poules et Suisse).
+ * En format SWISS, `matches` ne contient que les rondes déjà générées : la phase n'est terminée
+ * que lorsque toutes les rondes prévues (`swiss_rounds_count`, défaut 3) sont générées et achevées.
+ */
+export function getPhaseCompletionState(
+  phase: PhaseCompletionInput,
+  matches: readonly PhaseCompletionMatch[],
+): PhaseCompletionState {
+  const totalMatches = matches.length;
+  const completedMatches = matches.filter((m) => isFinishedMatchStatus(m.status)).length;
+  const currentRound = matches.reduce((max, m) => Math.max(max, m.round_number ?? 0), 0);
+
+  if (phase.format === "SWISS") {
+    const rawMax =
+      phase.settings && typeof phase.settings === "object" && "swiss_rounds_count" in phase.settings
+        ? Number((phase.settings as { swiss_rounds_count?: unknown }).swiss_rounds_count)
+        : Number.NaN;
+    const maxRounds = Number.isInteger(rawMax) && rawMax > 0 ? rawMax : 3;
+    const isFinished = totalMatches > 0 && completedMatches === totalMatches && currentRound >= maxRounds;
+    return { totalMatches, completedMatches, currentRound, maxRounds, isFinished };
+  }
+
+  return {
+    totalMatches,
+    completedMatches,
+    currentRound,
+    maxRounds: null,
+    isFinished: totalMatches > 0 && completedMatches === totalMatches,
+  };
 }
 
 /** Statut d'un match généré et pas encore joué. */
