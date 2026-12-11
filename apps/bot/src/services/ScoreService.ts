@@ -1362,40 +1362,19 @@ export class ScoreService {
     teamId: string,
     getChannel: () => Promise<TextChannel | undefined>,
   ): Promise<boolean> {
-    // Use atomic RPC function to prevent race conditions
+    // SCR-07 : assignation exclusivement atomique via RPC (aucun fallback lecture/écriture non atomique)
     const { data: result, error } = await supabase.rpc('assign_team_to_match', {
       p_target_match_id: targetMatchId,
-      p_team_id: teamId
+      p_team_id: teamId,
     });
 
     if (error) {
-      console.error('[ScoreService] Error in atomic assign_team_to_match:', error);
-      // Fallback: try the old non-atomic way
-      const { data: targetMatch } = await supabase.from("matches").select("*").eq("id", targetMatchId).single();
-      if (!targetMatch) return false;
-
-      const updateData: { team1_id?: string; team2_id?: string } = {};
-      if (!targetMatch.team1_id) {
-        updateData.team1_id = teamId;
-      } else if (!targetMatch.team2_id && targetMatch.team1_id !== teamId) {
-        updateData.team2_id = teamId;
-      } else {
-        return false;
-      }
-      const { error: fallbackErr } = await supabase.from("matches").update(updateData).eq("id", targetMatchId);
-      if (fallbackErr) return false;
-
-      // Check if match is now full for notification
-      const newTeamA = targetMatch.team1_id || updateData.team1_id;
-      const newTeamB = targetMatch.team2_id || updateData.team2_id;
-      if (newTeamA && newTeamB) {
-        await this.notifyMatchReady(newTeamA, newTeamB, await getChannel());
-      }
-      return true;
+      logger.error(`[ScoreService] Échec RPC assign_team_to_match (match=${targetMatchId}, team=${teamId}):`, error);
+      throw error;
     }
 
     if (!result || result.length === 0) {
-      console.log(`[ScoreService] Team ${teamId} could not be assigned to match ${targetMatchId} (already full or conflict)`);
+      logger.info(`[ScoreService] Team ${teamId} could not be assigned to match ${targetMatchId} (already full or conflict)`);
       return false;
     }
 

@@ -12,4 +12,4 @@ Bugs **constatés et non encore corrigés**, avec leur impact visible, un contou
 
 | ID | Domaine | Symptôme visible | Contournement | Edge cases | Suivi |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| — | — | *Aucun problème connu ouvert.* | — | — | — |
+| `SCR-07` | Scores / Brackets | Si le placement au match suivant échoue après un score validé : erreur 500 côté back-office (`force-score`) et Web (`report-score`) alors que le score est enregistré ; sur Discord, succès affiché et match suivant bloqué en TBD sans alerte. | Re-forcer le score du match depuis le back-office : la progression est rejouée sans doublon. | `SCR-07` | [#179](https://github.com/HextazDev/TournamentHub/issues/179) |

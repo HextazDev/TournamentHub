@@ -291,7 +291,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       expect(lbMatch.team1_id).toBe("team-b");
     });
 
-    it("utilise le repli non atomique si la RPC assign_team_to_match échoue", async () => {
+    it("SCR-07: propage l'erreur RPC assign_team_to_match sans aucun fallback non atomique sur matches", async () => {
       const fake = seedDatabase("COMPLETED", {
         team1_score: 3,
         team2_score: 0,
@@ -309,11 +309,16 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
 
       const match = fake.tables.matches![0]!;
 
-      await ScoreService.progressTeams(match, channel as never, "team-a", "team-b");
+      await expect(
+        ScoreService.progressTeams(match, channel as never, "team-a", "team-b"),
+      ).rejects.toMatchObject({ message: "RPC error", code: "PGRST_ERROR" });
 
-      // Grâce au repli, team-a est quand même assignée au match suivant
+      // Aucun fallback non atomique : match-final reste intact et aucun UPDATE direct sur matches
       const finalMatch = fake.tables.matches!.find(m => m.id === "match-final")!;
-      expect(finalMatch.team1_id).toBe("team-a");
+      expect(finalMatch.team1_id).toBeNull();
+      expect(finalMatch.team2_id).toBeNull();
+      expect(fake.writesTo("matches", "update")).toHaveLength(0);
+      expect(channel.send).not.toHaveBeenCalled();
     });
 
     it("notifie quand le match suivant est désormais complet (2 équipes assignées)", async () => {

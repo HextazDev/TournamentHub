@@ -12,3 +12,4 @@ export * from "./schemas/tournament";
 export * from "./schemas/team";
 export * from "./schemas/match";
 export * from "./schemas/phase";
+export * from "./schemas/rpc";
