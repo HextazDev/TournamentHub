@@ -219,7 +219,7 @@ export class TournamentCompletionService {
         }
       }
     } else {
-      const [{ data: standings, error: ptErr }, { data: phaseMatches, error: mErr }] = await Promise.all([
+      const [{ data: ptRows, error: ptErr }, { data: phaseMatches, error: mErr }] = await Promise.all([
         supabase
           .from('phase_teams')
           .select('team_id, group_id, points, wins')
@@ -233,13 +233,6 @@ export class TournamentCompletionService {
       if (ptErr) throw ptErr;
       if (mErr) throw mErr;
 
-      const ptRows = (standings ?? []) as {
-        team_id?: string | null;
-        group_id?: string | null;
-        points?: number | null;
-        wins?: number | null;
-      }[];
-
       // Une phase ROUND_ROBIN multi-poules sans phase finale n'a pas de podium global unique.
       const distinctGroups = new Set(
         ptRows.map((row) => row.group_id).filter((g): g is string => typeof g === 'string' && g.length > 0),
@@ -248,10 +241,8 @@ export class TournamentCompletionService {
         return [];
       }
 
-      const teamIds = ptRows
-        .map((row) => row.team_id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0);
-      const validMatches = (phaseMatches ?? []) as StandingsMatch[];
+      const teamIds = ptRows.map((row) => row.team_id);
+      const validMatches: readonly StandingsMatch[] = phaseMatches;
 
       if (teamIds.length > 0 && validMatches.length > 0) {
         const pointsCfg = resolveGroupPoints(finalPhase.settings ?? null);
@@ -269,12 +260,8 @@ export class TournamentCompletionService {
         }
       } else {
         const sorted = ptRows
-          .filter((row) => (row.points ?? 0) > 0 || (row.wins ?? 0) > 0)
-          .sort((a, b) => {
-            const ptsDiff = (b.points ?? 0) - (a.points ?? 0);
-            if (ptsDiff !== 0) return ptsDiff;
-            return (b.wins ?? 0) - (a.wins ?? 0);
-          });
+          .filter((row) => row.points > 0 || row.wins > 0)
+          .sort((a, b) => b.points - a.points || b.wins - a.wins);
         for (const row of sorted.slice(0, 3)) {
           pushUnique(row.team_id);
         }

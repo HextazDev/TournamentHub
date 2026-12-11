@@ -258,27 +258,3 @@ describe("SwissGeneratorService — Cas limites e-sport (SWS-01 à SWS-04, SWS-0
     });
   });
 });
-
-describe("SWS-08 (#184) : classement suisse avec points / victoires NULL (colonnes nullables, défaut 0)", () => {
-  it("une équipe aux points NULL est classée comme à 0 point (même groupe que les équipes à 0)", async () => {
-    const fake = new FakeSupabase({
-      phase_teams: [
-        { phase_id: "phase-1", team_id: "t1", points: 3, wins: 1 },
-        { phase_id: "phase-1", team_id: "t2", points: null, wins: null },
-        { phase_id: "phase-1", team_id: "t3", points: 3, wins: 1 },
-        { phase_id: "phase-1", team_id: "t4", points: 0, wins: 0 },
-      ],
-      matches: [
-        { id: "m1", phase_id: "phase-1", round_number: 1, team1_id: "t1", team2_id: "t2", status: "COMPLETED" },
-        { id: "m2", phase_id: "phase-1", round_number: 1, team1_id: "t3", team2_id: "t4", status: "COMPLETED" },
-      ],
-    });
-    db.current = fake;
-
-    expect(await SwissGeneratorService.generateNextRound("phase-1", 2)).toBe(true);
-
-    const r2 = roundMatches(fake, 2);
-    const nullTeamMatch = r2.find((m) => m.team1_id === "t2" || m.team2_id === "t2")!;
-    expect([nullTeamMatch.team1_id, nullTeamMatch.team2_id].sort()).toEqual(["t2", "t4"]);
-  });
-});

@@ -31,8 +31,8 @@ export const STANDINGS_MATCH_STATUSES = ["COMPLETED", "FF", "BYE"] as const;
  * Match terminé : son résultat est acquis (`COMPLETED`, `FF`, `BYE`). Sert à la fin de ronde Suisse (SCR-08)
  * et suit exactement les statuts comptés au classement.
  */
-export function isFinishedMatchStatus(status: string | null): boolean {
-  return status !== null && (STANDINGS_MATCH_STATUSES as readonly string[]).includes(status);
+export function isFinishedMatchStatus(status: string): boolean {
+  return (STANDINGS_MATCH_STATUSES as readonly string[]).includes(status);
 }
 
 export interface PhaseCompletionInput {
@@ -94,8 +94,8 @@ export interface StandingsMatch {
   team2_id: string | null;
   team1_score: number | null;
   team2_score: number | null;
-  /** Nullable en base (`matches.status`, défaut 'PENDING') : NULL n'est jamais terminé (#184). */
-  status: string | null;
+  /** `matches.status` est NOT NULL en base (défaut 'PENDING', #187). */
+  status: string;
 }
 
 /**

@@ -14,11 +14,10 @@ vi.mock("../lib/supabase", () => ({
 }));
 
 import { BracketGeneratorService } from "../services/BracketGeneratorService";
-import { logger } from "../utils/logger";
 
 function setupPhase(
   format: "SINGLE_ELIM" | "DOUBLE_ELIM",
-  teams: { team_id: string; seed: number | null }[],
+  teams: { team_id: string; seed: number }[],
   existingMatches: { id: string }[] = [],
 ) {
   db.current = new FakeSupabase({
@@ -320,66 +319,5 @@ describe("BracketGeneratorService — Cas limites e-sport (BRK-01 à BRK-07)", (
         expect(targetLb!.round_number).toBe(11);
       }
     });
-  });
-});
-
-describe("BRK-09 (#184) : équipe sans seed (phase_teams.seed NULL)", () => {
-  it("SINGLE_ELIM : l'équipe sans seed n'est pas placée, les autres le sont et le doublon de seed reste détecté sur elles seules", async () => {
-    setupPhase("SINGLE_ELIM", [
-      { team_id: "t1", seed: 1 },
-      { team_id: "t2", seed: 2 },
-      { team_id: "tx", seed: null },
-      { team_id: "ty", seed: null },
-    ]);
-
-    const matches = await BracketGeneratorService.generateBracket("phase-1", 2);
-    const placed = matches.flatMap((m) => [m.team1_id, m.team2_id]).filter((id): id is string => id !== null);
-    expect(placed).toContain("t1");
-    expect(placed).toContain("t2");
-    expect(placed).not.toContain("tx");
-    expect(placed).not.toContain("ty");
-  });
-
-  it("signale les équipes sans seed écartées (le TO doit pouvoir les placer)", async () => {
-    const warn = vi.spyOn(logger, "warn").mockImplementation(() => logger);
-    setupPhase("SINGLE_ELIM", [
-      { team_id: "t1", seed: 1 },
-      { team_id: "t2", seed: 2 },
-      { team_id: "tx", seed: null },
-    ]);
-
-    await BracketGeneratorService.generateBracket("phase-1", 2);
-
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/phase-1.*1 équipe\(s\) sans seed.*tx/));
-    warn.mockRestore();
-  });
-
-  it("aucun avertissement quand toutes les équipes ont un seed", async () => {
-    const warn = vi.spyOn(logger, "warn").mockImplementation(() => logger);
-    setupPhase("SINGLE_ELIM", [
-      { team_id: "t1", seed: 1 },
-      { team_id: "t2", seed: 2 },
-    ]);
-
-    await BracketGeneratorService.generateBracket("phase-1", 2);
-
-    expect(warn).not.toHaveBeenCalled();
-    warn.mockRestore();
-  });
-
-  it("DOUBLE_ELIM : une équipe sans seed ne fait pas échouer la génération et n'est pas placée", async () => {
-    setupPhase("DOUBLE_ELIM", [
-      { team_id: "t1", seed: 1 },
-      { team_id: "t2", seed: 2 },
-      { team_id: "t3", seed: 3 },
-      { team_id: "t4", seed: 4 },
-      { team_id: "tx", seed: null },
-    ]);
-
-    const matches = await BracketGeneratorService.generateBracket("phase-1", 4);
-    const placed = matches.flatMap((m) => [m.team1_id, m.team2_id]);
-    expect(placed).not.toContain("tx");
-    expect(placed).toEqual(expect.arrayContaining(["t1", "t2", "t3", "t4"]));
   });
 });
