@@ -60,12 +60,15 @@ export class SwissGeneratorService {
     }
 
     // Pair remaining teams: 1 vs 2, 3 vs 4, etc.
-    for (let i = 0; i < teamIds.length; i += 2) {
+    for (let i = 0; i + 1 < teamIds.length; i += 2) {
+      const team1Id = teamIds[i];
+      const team2Id = teamIds[i + 1];
+      if (team1Id === undefined || team2Id === undefined) continue;
       matchesToInsert.push({
         id: crypto.randomUUID(),
         phase_id: phaseId,
-        team1_id: teamIds[i],
-        team2_id: teamIds[i + 1],
+        team1_id: team1Id,
+        team2_id: team2Id,
         round_number: 1,
         match_number: matchCounter++,
         status: "PENDING",
@@ -157,7 +160,10 @@ export class SwissGeneratorService {
     });
 
     // 3. Sort teams by their current points / wins descending (highest points first)
-    const sortedTeams = [...phaseTeams].sort((a, b) => b.points - a.points || b.wins - a.wins);
+    // SWS-08 (#184) : points / wins sont nullables (défaut 0) ; NULL = aucun point encore attribué.
+    const sortedTeams = [...phaseTeams].sort(
+      (a, b) => (b.points ?? 0) - (a.points ?? 0) || (b.wins ?? 0) - (a.wins ?? 0),
+    );
 
     const matchesToInsert: SwissMatchInsert[] = [];
     let matchCounter = 1;

@@ -13,17 +13,10 @@ export async function checkInTeam({ callerId, discordClient }: PlayerCaller, tou
     .eq("id", tournamentId)
     .maybeSingle();
   if (tourneyErr) throw tourneyErr;
-  const tRow = tournament as Record<string, unknown> | null;
-  if (!tRow) throw new DomainError(404, "Tournament not found");
+  if (!tournament) throw new DomainError(404, "Tournament not found");
 
   // ARC-01 / AUTO-03: Validation stricte de la fenêtre de check-in (parité Web & Discord)
-  const windowCheck = isCheckinWindowOpen({
-    status: typeof tRow.status === "string" ? tRow.status : "",
-    checkin_mode: tRow.checkin_mode === "ENABLED" || tRow.checkin_mode === "DISABLED" ? tRow.checkin_mode : null,
-    automation_settings: tRow.automation_settings,
-    checkin_start_at: typeof tRow.checkin_start_at === "string" ? tRow.checkin_start_at : null,
-    checkin_end_at: typeof tRow.checkin_end_at === "string" ? tRow.checkin_end_at : null,
-  });
+  const windowCheck = isCheckinWindowOpen(tournament);
 
   if (!windowCheck.open) {
     if (windowCheck.reason === "DISABLED") {
@@ -49,13 +42,12 @@ export async function checkInTeam({ callerId, discordClient }: PlayerCaller, tou
     .eq("captain_discord_id", callerId)
     .maybeSingle();
   if (teamErr) throw teamErr;
-  const teamRow = team as Record<string, unknown> | null;
-  if (!teamRow || typeof teamRow.id !== "string") {
+  if (!team) {
     throw new DomainError(403, "Seul le capitaine d'une équipe inscrite peut effectuer le check-in.", { code: "NOT_CAPTAIN" });
   }
 
   // CHK-06 (#20) : en mode TEAM avec taille minimale définie, bloquer le check-in si l'effectif est incomplet (remplaçants autorisés au-delà).
-  const rosterCheck = await verifyTeamRosterForCheckin(tRow, teamRow.id);
+  const rosterCheck = await verifyTeamRosterForCheckin(tournament, team.id);
   if (!rosterCheck.ok) {
     throw new DomainError(400, `Effectif incomplet : ${rosterCheck.current}/${rosterCheck.required} joueurs minimum requis pour le check-in.`, { code: "ROSTER_TOO_SMALL", required: rosterCheck.required, current: rosterCheck.current });
   }
@@ -63,18 +55,15 @@ export async function checkInTeam({ callerId, discordClient }: PlayerCaller, tou
   const { error: updateErr } = await supabase
     .from("teams")
     .update({ is_checked_in: true, updated_at: new Date().toISOString() })
-    .eq("id", teamRow.id);
+    .eq("id", team.id);
   if (updateErr) throw updateErr;
 
-  const integrationWarnings =
-    typeof tRow.organization_id === "string"
-      ? await IntegrationBus.emit("onCheckinCompleted", {
-          organizationId: tRow.organization_id,
-          tournamentId,
-          teamId: teamRow.id,
-          ...(discordClient ? { discordClient } : {}),
-        })
-      : [];
+  const integrationWarnings = await IntegrationBus.emit("onCheckinCompleted", {
+    organizationId: tournament.organization_id,
+    tournamentId,
+    teamId: team.id,
+    ...(discordClient ? { discordClient } : {}),
+  });
 
-  return { ...teamRow, is_checked_in: true, integrationWarnings };
+  return { ...team, is_checked_in: true, integrationWarnings };
 }

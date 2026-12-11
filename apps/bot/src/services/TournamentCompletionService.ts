@@ -1,4 +1,5 @@
 import { Client, EmbedBuilder, type TextChannel } from 'discord.js';
+import { toJsonObject } from '../lib/json';
 import { supabase } from '../lib/supabase';
 import { tBot, getGuildLanguage } from '../i18n';
 import { assertChannelInGuild } from '../utils/discordChannel';
@@ -102,9 +103,11 @@ export class TournamentCompletionService {
     const { error: saveError } = await supabase
       .from('tournaments')
       .update({
-        discord_config: mergeTournamentDiscordConfig(tournament.discord_config, {
-          end_announcement_message_id: msg.id,
-        }),
+        discord_config: toJsonObject(
+          mergeTournamentDiscordConfig(tournament.discord_config, {
+            end_announcement_message_id: msg.id,
+          }),
+        ),
       })
       .eq('id', tournamentId);
     if (saveError) throw saveError;

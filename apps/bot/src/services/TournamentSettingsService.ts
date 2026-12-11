@@ -15,6 +15,8 @@ import {
   type TournamentDiscordConfig,
   type UpdateTournamentSettingsInput,
 } from "@hub/shared";
+import type { Tables, TablesInsert, TablesUpdate } from "../lib/database";
+import { toJsonObject } from "../lib/json";
 import { supabase } from "../lib/supabase";
 import { logger } from "../utils/logger";
 import { DomainError } from "../utils/serverError";
@@ -36,7 +38,8 @@ export interface TournamentSettingsActor extends TournamentActor {
   access: GuildAccess | OrganizationAccess | undefined;
 }
 
-type TournamentRow = Record<string, unknown> & { discord_config?: unknown };
+/** Ligne `tournaments` telle que typée par le schéma généré (#184) ; les jsonb se lisent via `readTournament*`. */
+export type TournamentRow = Tables<"tournaments">;
 
 /** Un champ de rôle est modifié s'il est fourni et diffère de la valeur enregistrée (vide = aucun rôle). */
 function roleChanged(requested: unknown, current: string | null): boolean {
@@ -120,7 +123,7 @@ export async function createTournament(
     },
   );
 
-  const insertPayload: Record<string, unknown> = {
+  const insertPayload: TablesInsert<"tournaments"> = {
     organization_id: org.id,
     name: input.name,
     description: input.description || null,
@@ -134,11 +137,11 @@ export async function createTournament(
     player_id_required: input.player_id_required,
     status: "DRAFT",
     checkin_mode,
-    automation_settings: input.automation_settings,
+    automation_settings: toJsonObject(input.automation_settings),
     start_at: input.start_at || null,
     checkin_start_at: input.checkin_start_at || null,
     checkin_end_at: input.checkin_end_at || null,
-    discord_config: initialDiscordConfig,
+    discord_config: toJsonObject(initialDiscordConfig),
     language: input.language ?? org.language ?? "fr",
   };
 
@@ -278,7 +281,7 @@ export async function updateTournamentSettings(
     throw new DomainError(400, "player_id_label: Le libellé de l'identifiant personnalisé est obligatoire");
   }
 
-  const payload: Record<string, unknown> = {
+  const payload: TablesUpdate<"tournaments"> = {
     status: newStatus,
     game_type: input.game_type !== undefined ? input.game_type : (current.game_type ?? "GENERIC"),
     participation_mode: nextParticipationMode,
@@ -288,11 +291,11 @@ export async function updateTournamentSettings(
       input.match_format_summary !== undefined ? input.match_format_summary : (current.match_format_summary ?? null),
     ...normalizedPlayerId,
     checkin_mode: resolvedCheckinMode,
-    automation_settings: resolvedAutomation,
+    automation_settings: toJsonObject(resolvedAutomation),
     start_at: nextStartAt,
     checkin_start_at: nextCheckinStartAt,
     checkin_end_at: nextCheckinEndAt,
-    discord_config: mergeTournamentDiscordConfig(current.discord_config, discordPatch),
+    discord_config: toJsonObject(mergeTournamentDiscordConfig(current.discord_config, discordPatch)),
     language: input.language ?? current.language,
     updated_at: new Date().toISOString(),
   };

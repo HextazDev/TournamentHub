@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { GroupPointsSettingsSchema, PhaseSeedingSchema, isMatchStarted } from "@hub/shared";
+import type { TablesUpdate } from "../lib/database";
+import { toJsonObject } from "../lib/json";
 import { supabase } from "../lib/supabase";
 import { BracketGeneratorService } from "../services/BracketGeneratorService";
 import { RoundRobinGeneratorService } from "../services/RoundRobinGeneratorService";
@@ -214,7 +216,7 @@ phaseRouter.put("/:id", phaseScope, async (req, res) => {
 
     const { name, phase_order, bracket_size, max_groups, settings } = req.body;
 
-    const updatePayload: Record<string, unknown> = {};
+    const updatePayload: TablesUpdate<"phases"> = {};
     if (name !== undefined) updatePayload.name = name;
     if (phase_order !== undefined) updatePayload.phase_order = phase_order;
     if (bracket_size !== undefined) updatePayload.bracket_size = bracket_size;
@@ -230,7 +232,7 @@ phaseRouter.put("/:id", phaseScope, async (req, res) => {
           })),
         });
       }
-      updatePayload.settings = parsedSettings.data;
+      updatePayload.settings = toJsonObject(parsedSettings.data);
     }
 
     const { data, error } = await supabase

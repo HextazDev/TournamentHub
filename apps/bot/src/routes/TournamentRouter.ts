@@ -182,7 +182,9 @@ tournamentRouter.post("/:id/invite-link", tournamentScope, async (req, res) => {
   try {
     const tournamentId = req.params.id;
     const authGuildId = getAuthenticatedGuildId(req);
-    if (!authGuildId || !(await verifyTournamentOrganization(tournamentId, authGuildId))) {
+    // `created_by` est NOT NULL : l'auteur (posé par tournamentScope) est exigé avant de supprimer l'ancien lien.
+    const createdBy = req.adminCheck?.discordId;
+    if (!authGuildId || !createdBy || !(await verifyTournamentOrganization(tournamentId, authGuildId))) {
       return res.status(403).json({ error: "Accès refusé : ce tournoi n'appartient pas à votre serveur." });
     }
 
@@ -192,7 +194,7 @@ tournamentRouter.post("/:id/invite-link", tournamentScope, async (req, res) => {
     const { error } = await supabase.from("tournament_invite_tokens").insert({
       tournament_id: tournamentId,
       token_hash: createHash("sha256").update(token).digest("hex"),
-      created_by: req.adminCheck?.discordId,
+      created_by: createdBy,
     });
     if (error) throw error;
     res.status(201).json({ token });

@@ -1,4 +1,4 @@
-.PHONY: install dev dev-bot dev-bot-start bot-start dev-bot-stop bot-stop dev-web dev-web-start web-start dev-web-stop web-stop dev-stop dev-build dev-logs supabase-start supabase-stop db-init db-test-rls db-push env-init init build-shared lint test build help
+.PHONY: install dev dev-bot dev-bot-start bot-start dev-bot-stop bot-stop dev-web dev-web-start web-start dev-web-stop web-stop dev-stop dev-build dev-logs supabase-start supabase-stop db-init db-test-rls db-types db-push env-init init build-shared lint test build help
 
 help:
 	@echo "Commandes disponibles :"
@@ -9,6 +9,7 @@ help:
 	@echo "  make env-init       - Récupère les clés locales Supabase et met à jour les fichiers .env"
 	@echo "  make db-init        - Applique les migrations supabase/migrations sur la base locale"
 	@echo "  make db-test-rls    - Rejoue les migrations sur une base jetable et vérifie la RLS"
+	@echo "  make db-types       - Régénère les types TypeScript du schéma (base locale) pour le client Supabase du bot"
 	@echo "  make db-push        - Applique les migrations en attente sur le projet Supabase lié (PRODUCTION)"
 	@echo "  make dev            - Lance le Bot et Next.js en arrière-plan (Docker Compose -d)"
 	@echo "  make dev-logs       - Affiche les logs en temps réel des conteneurs de dev"
@@ -63,6 +64,14 @@ db-test-rls:
 	done
 	@docker exec -i $(DB_CONTAINER) psql -U postgres -d rls_check -q -v ON_ERROR_STOP=1 < supabase/tests/rls_access.sql
 	@docker exec $(DB_CONTAINER) psql -U postgres -q -c "DROP DATABASE rls_check"
+
+# Types du schéma public pour le client Supabase du bot (#184). Base locale uniquement, jamais la production.
+DB_TYPES_FILE := apps/bot/src/lib/database.types.ts
+db-types:
+	@echo "🧬 Génération des types du schéma Supabase local..."
+	@npx supabase gen types typescript --local --schema public > $(DB_TYPES_FILE).tmp || (rm -f $(DB_TYPES_FILE).tmp && exit 1)
+	@mv $(DB_TYPES_FILE).tmp $(DB_TYPES_FILE)
+	@echo "✅ $(DB_TYPES_FILE) régénéré : relancez 'make lint' pour détecter les lectures incompatibles."
 
 # Production : nécessite 'npx supabase login' puis 'npx supabase link --project-ref <ref>'. Jamais depuis l'éditeur SQL.
 db-push:

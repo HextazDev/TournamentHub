@@ -1,12 +1,13 @@
-import { readTournamentAutomationSettings, type Tournament } from "@hub/shared";
+import { readTournamentAutomationSettings } from "@hub/shared";
+import type { Tables } from "../lib/database";
 
-export type ManualAddTournament = Pick<Tournament, "status"> & {
-  checkin_start_at: string | null;
-  checkin_mode?: Tournament["checkin_mode"];
-  automation_settings?: Tournament["automation_settings"];
-};
+type TournamentRow = Tables<"tournaments">;
 
-const STARTED_STATUSES: ReadonlySet<Tournament["status"]> = new Set(["ACTIVE", "COMPLETED", "ARCHIVED"]);
+/** #184 : colonnes lues telles que typées par le schéma (`status` est nullable en base, CHK-07). */
+export type ManualAddTournament = Pick<TournamentRow, "status" | "checkin_start_at"> &
+  Partial<Pick<TournamentRow, "checkin_mode" | "automation_settings">>;
+
+const STARTED_STATUSES: ReadonlySet<TournamentRow["status"]> = new Set(["ACTIVE", "COMPLETED", "ARCHIVED"]);
 
 /**
  * REG-09 / AUTO-03 : état de check-in par défaut d'une équipe ajoutée à la main par un TO.
@@ -32,13 +33,8 @@ export type CheckinWindowResult =
  * ARC-01 / AUTO-03: Règle unifiée d'ouverture de la fenêtre de check-in (Discord & Web).
  */
 export function isCheckinWindowOpen(
-  tournament: {
-    status: Tournament["status"] | string;
-    checkin_mode?: Tournament["checkin_mode"] | null;
-    automation_settings?: unknown;
-    checkin_start_at?: string | null;
-    checkin_end_at?: string | null;
-  },
+  tournament: Pick<TournamentRow, "status"> &
+    Partial<Pick<TournamentRow, "checkin_mode" | "automation_settings" | "checkin_start_at" | "checkin_end_at">>,
   now: Date = new Date(),
 ): CheckinWindowResult {
   const automation = readTournamentAutomationSettings(tournament);

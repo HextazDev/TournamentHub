@@ -46,18 +46,23 @@ export class BracketGeneratorService {
       .eq("phase_id", phaseId);
 
     if (seedError) throw seedError;
-    const seededTeams = seededRows || [];
+    // BRK-09 (#184) : `phase_teams.seed` est nullable ; une équipe sans seed n'a pas d'emplacement et n'est pas placée.
+    const seededTeams = seededRows.flatMap((row) => (row.seed === null ? [] : [{ team_id: row.team_id, seed: row.seed }]));
+    const unseededTeamIds = seededRows.filter((row) => row.seed === null).map((row) => row.team_id);
+    if (unseededTeamIds.length > 0) {
+      logger.warn(
+        `[BracketGenerator] Phase ${phaseId} : ${unseededTeamIds.length} équipe(s) sans seed non placée(s) dans le bracket (${unseededTeamIds.join(", ")})`,
+      );
+    }
 
     // Check for duplicate seeds (ignoring signs, i.e. absolute value)
     const seedSet = new Set<number>();
     for (const row of seededTeams) {
-      if (row.seed !== null && row.seed !== undefined) {
-        const absSeed = Math.abs(row.seed);
-        if (seedSet.has(absSeed)) {
-          throw new DomainError(409, `Duplicate seed ${row.seed} found in phase ${phaseId}. Each team must have a unique seed.`);
-        }
-        seedSet.add(absSeed);
+      const absSeed = Math.abs(row.seed);
+      if (seedSet.has(absSeed)) {
+        throw new DomainError(409, `Duplicate seed ${row.seed} found in phase ${phaseId}. Each team must have a unique seed.`);
       }
+      seedSet.add(absSeed);
     }
 
     // Determine the next power of 2 size

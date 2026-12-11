@@ -180,6 +180,31 @@ describe("RegistrationService - Anti-IDOR Security (SEC-01)", () => {
       ephemeral: true,
     });
   });
+
+  it("refuse un bouton sans identifiant de tournoi (customId mal formé) sans lire la base (#184)", async () => {
+    const mockReply = vi.fn();
+    const mockInteraction = {
+      isButton: () => true,
+      isModalSubmit: () => false,
+      customId: "btn_toggle_lang__fr",
+      guildId: "guild-any",
+      reply: mockReply,
+    };
+
+    mockRegistrationTables({
+      tournament: { id: "should-not-be-read", organization_id: "org-any", name: "Cup", description: "" },
+      guildOrg: { guildId: "guild-any", orgId: "org-any", enabled: true },
+    });
+
+    await RegistrationService.handleInteraction(mockInteraction as any);
+
+    expect(supabase.from).not.toHaveBeenCalledWith("tournaments");
+    expect(mockReply).toHaveBeenCalledTimes(1);
+    expect(mockReply).toHaveBeenCalledWith({
+      content: "❌ Tournoi introuvable ou accès non autorisé.",
+      ephemeral: true,
+    });
+  });
 });
 
 describe("RegistrationService - Batch Insert & i18n (PERF-02 & BOT-01)", () => {

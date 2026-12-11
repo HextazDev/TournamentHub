@@ -7,6 +7,7 @@ import {
   type Interaction,
 } from 'discord.js';
 import { isSyntheticDiscordId, mergeTournamentDiscordConfig, readTournamentAutomationSettings, readTournamentDiscordConfig } from '@hub/shared';
+import { toJsonObject } from '../lib/json';
 import { supabase } from '../lib/supabase';
 import { tBot, getGuildLanguage } from '../i18n';
 import { logger } from '../utils/logger';
@@ -65,7 +66,11 @@ export class RegistrationService {
       const message = await channel.send({ embeds: [embed], components: [row], allowedMentions: NO_DISCORD_MENTIONS });
       const { error: saveError } = await supabase
         .from('tournaments')
-        .update({ discord_config: mergeTournamentDiscordConfig(tournament.discord_config, { registration_message_id: message.id }) })
+        .update({
+          discord_config: toJsonObject(
+            mergeTournamentDiscordConfig(tournament.discord_config, { registration_message_id: message.id }),
+          ),
+        })
         .eq('id', tournamentId);
       if (saveError) throw saveError;
       return true;

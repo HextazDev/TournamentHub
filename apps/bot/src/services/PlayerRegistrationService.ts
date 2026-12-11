@@ -299,13 +299,13 @@ export async function updateRoster({ callerId, discordClient }: PlayerCaller, to
   if (tourneyRes.error) throw tourneyRes.error;
   if (teamRes.error) throw teamRes.error;
 
-  const tRow = tourneyRes.data as Record<string, unknown> | null;
+  const tRow = tourneyRes.data;
   if (!tRow) {
     throw new DomainError(404, "Tournament not found");
   }
 
-  const teamRow = teamRes.data as Record<string, unknown> | null;
-  if (!teamRow || typeof teamRow.id !== "string") {
+  const teamRow = teamRes.data;
+  if (!teamRow) {
     throw new DomainError(404, "Aucune équipe inscrite trouvée pour ce capitaine.", { code: "TEAM_NOT_FOUND" });
   }
 
@@ -326,7 +326,7 @@ export async function updateRoster({ callerId, discordClient }: PlayerCaller, to
       throw new DomainError(400, `Le nom ne peut pas dépasser ${TEAM_NAME_MAX_LENGTH} caractères.`);
     }
     nextFfaTeamName = input.captain_ingame_name;
-    const currentTeamName = typeof teamRow.name === "string" ? teamRow.name : "";
+    const currentTeamName = teamRow.name;
     if (nextFfaTeamName.toLowerCase() !== currentTeamName.toLowerCase()) {
       const nameTaken = await isTeamNameTaken(tournamentId, nextFfaTeamName, teamRow.id);
       if (nameTaken) {
@@ -338,7 +338,7 @@ export async function updateRoster({ callerId, discordClient }: PlayerCaller, to
   const totalMembers = 1 + rosterValidation.members.length;
   const requiredSize = getRequiredTeamSize({
     participation_mode: isFfa ? "FFA" : "TEAM",
-    team_size: typeof tRow.team_size === "number" ? tRow.team_size : null,
+    team_size: tRow.team_size,
   });
   const needsCheckinInvalidation =
     teamRow.is_checked_in === true &&
@@ -396,7 +396,8 @@ export async function updateRoster({ callerId, discordClient }: PlayerCaller, to
     p_team_id: teamRow.id,
     p_members: memberRows,
     p_invalidate_checkin: needsCheckinInvalidation,
-    p_team_name: nextFfaTeamName,
+    // DEFAULT NULL côté SQL : omis hors FFA (le nom d'équipe reste inchangé).
+    ...(nextFfaTeamName !== null ? { p_team_name: nextFfaTeamName } : {}),
   });
   if (replaceErr?.code === UNIQUE_VIOLATION) {
     throw new DomainError(409, "Vous êtes déjà inscrit comme capitaine ou ce nom d'équipe est déjà pris.", { code: "ALREADY_REGISTERED" });
@@ -410,7 +411,7 @@ export async function updateRoster({ callerId, discordClient }: PlayerCaller, to
   const integrationWarnings: IntegrationWarning[] = [];
 
   if (needsCheckinInvalidation && !isSyntheticDiscordId(callerId)) {
-    const organizationId = typeof tRow.organization_id === "string" ? tRow.organization_id : null;
+    const organizationId = tRow.organization_id;
     const activeGuildId = await resolveActiveDiscordGuild(organizationId);
     const activeClient = activeGuildId ? discordClient : undefined;
     if (activeClient) {
@@ -418,7 +419,7 @@ export async function updateRoster({ callerId, discordClient }: PlayerCaller, to
         const report = await removePresence(activeClient, {
           id: teamRow.id,
           tournament_id: tournamentId,
-          name: typeof teamRow.name === "string" ? teamRow.name : "",
+          name: teamRow.name,
           captain_discord_id: callerId,
         });
         if (report && hasPresenceFailure(report)) {

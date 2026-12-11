@@ -44,7 +44,7 @@ vi.mock("../utils/tenant", async (importOriginal) => ({
         : null,
 }));
 
-import { UpdateTournamentSettingsSchema, CreateTournamentSchema, type OrganizationAccess } from "@hub/shared";
+import { UpdateTournamentSettingsSchema, CreateTournamentSchema, readTournamentDiscordConfig, type OrganizationAccess } from "@hub/shared";
 import { DomainError } from "../utils/serverError";
 import { createTournament, updateTournamentSettings } from "../services/TournamentSettingsService";
 import { setRegistrationOpen, stopCheckin } from "../services/TournamentRegistrationAdminService";
@@ -100,7 +100,7 @@ describe("TournamentSettingsService.createTournament", () => {
   it("AUD-DAT-03 : crée en DRAFT sans hériter la config Discord d'une organisation sans Discord actif", async () => {
     const created = await createTournament("org-a", CreateTournamentSchema.parse({ name: "Cup" }), noDiscord);
     expect(created).toMatchObject({ status: "DRAFT", organization_id: "org-a", language: "en" });
-    expect((created as { discord_config: Record<string, unknown> }).discord_config.to_role_id ?? null).toBeNull();
+    expect(readTournamentDiscordConfig(created.discord_config).to_role_id).toBeNull();
   });
 
   it("AUD-DAT-03 : hérite des salons, du rôle TO et des modules d'une organisation à Discord actif", async () => {
@@ -222,7 +222,7 @@ describe("TournamentRegistrationAdminService.stopCheckin (kill switch, AUTO-03)"
 
     expect(scheduler.handleCloseCheckin).toHaveBeenCalledWith(T_A, { purgeAbsent: false });
     expect(updated).toMatchObject({ id: T_A });
-    expect(typeof (updated as { checkin_end_at: unknown }).checkin_end_at).toBe("string");
+    expect(typeof updated.checkin_end_at).toBe("string");
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining("cancel scheduled jobs"), expect.any(Error));
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining("Discord check-in message"), expect.any(Error));
     expect(consoleSpy).not.toHaveBeenCalled();

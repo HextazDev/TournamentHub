@@ -8,6 +8,8 @@ import {
   PermissionResolvable,
   type PermissionOverwriteOptions,
 } from 'discord.js';
+import type { Tables } from '../lib/database';
+import { toJsonObject } from '../lib/json';
 import { supabase } from '../lib/supabase';
 import { tBot, getGuildLanguage } from '../i18n';
 import { DomainError } from '../utils/serverError';
@@ -20,7 +22,6 @@ import {
   readTournamentDiscordConfig,
   sanitizeDiscordMentions,
   type LaunchTournamentInput,
-  type Tournament,
 } from '@hub/shared';
 
 /** Vrai si le bit figure dans la liste de permissions d'un `OverwriteData` (tableau de bits, éventuellement imbriqué). */
@@ -199,7 +200,7 @@ export class LifecycleService {
   }
 
   private static async createLaunchChannels(
-    tournament: Pick<Tournament, 'id' | 'name' | 'discord_config'>,
+    tournament: Pick<Tables<'tournaments'>, 'id' | 'name' | 'discord_config'>,
     guild: Guild,
     guildId: string,
   ): Promise<void> {
@@ -231,7 +232,7 @@ export class LifecycleService {
     const { error: categoryError } = await supabase
       .from('tournaments')
       .update({
-        discord_config: mergeTournamentDiscordConfig(tournament.discord_config, { category_id: category.id }),
+        discord_config: toJsonObject(mergeTournamentDiscordConfig(tournament.discord_config, { category_id: category.id })),
       })
       .eq('id', tournament.id);
     if (categoryError) throw categoryError;

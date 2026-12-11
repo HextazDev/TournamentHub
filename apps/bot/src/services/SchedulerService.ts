@@ -7,6 +7,7 @@ import {
   ButtonStyle,
   EmbedBuilder,
 } from "discord.js";
+import type { Tables } from "../lib/database";
 import { supabase } from "../lib/supabase";
 import { tBot, getGuildLanguage } from "../i18n";
 import { logger } from "../utils/logger";
@@ -20,7 +21,6 @@ import {
   readTournamentDiscordConfig,
   renderAnnouncementTemplate,
   sanitizeDiscordMentions,
-  type Tournament,
 } from "@hub/shared";
 import {
   DISCORD_ALLOWED_MENTIONS_USERS_MAX,
@@ -31,13 +31,9 @@ import {
 } from "../utils/discordAnnouncement";
 import { truncateDiscordText } from "../utils/discordText";
 
-export type SchedulableTournament = Pick<Tournament, "id"> &
-  Partial<
-    Pick<
-      Tournament,
-      "checkin_mode" | "automation_settings" | "checkin_start_at" | "checkin_end_at" | "organization_id" | "status"
-    >
-  >;
+/** Colonnes `tournaments` lues pour planifier le check-in (#184 : typées par le schéma généré). */
+export type SchedulableTournament = Pick<Tables<"tournaments">, "id"> &
+  Partial<Pick<Tables<"tournaments">, "checkin_mode" | "automation_settings" | "checkin_start_at" | "checkin_end_at">>;
 
 export class SchedulerService {
   private static activeJobs: Map<string, schedule.Job> = new Map();

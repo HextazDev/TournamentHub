@@ -129,7 +129,6 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
 
     await SchedulerService.scheduleTournament({
       id: T_A,
-      organization_id: ORG_A,
       checkin_mode: "ENABLED",
       automation_settings: AUTOMATION_PRESET_MANUAL,
       checkin_start_at: "2030-01-01T10:00:00Z",
