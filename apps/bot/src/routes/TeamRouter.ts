@@ -7,8 +7,9 @@ import type { Client } from "discord.js";
 import { applyPresence, hasPresenceFailure, removePresence } from "../services/CaptainPresenceService";
 import { defaultCheckedInOnManualAdd } from "../utils/manualTeamCheckin";
 import { sendServerError } from "../utils/serverError";
+import { UNIQUE_VIOLATION } from "../utils/postgresErrors";
+import { logger } from "../utils/logger";
 
-const UNIQUE_VIOLATION = "23505";
 
 export const teamRouter = Router();
 
@@ -161,7 +162,7 @@ teamRouter.post("/generate-fake", bodyTournamentScope, async (req, res) => {
         .select();
 
       if (mError) {
-        console.error("[TeamRouter] Fake members insert error:", mError);
+        logger.error("[TeamRouter] Fake members insert error:", mError);
       } else {
         insertedMembers = mData || [];
       }

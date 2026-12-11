@@ -11,7 +11,8 @@ import { ChannelAccessService } from "./ChannelAccessService";
 import { discordIntegrationPlugin } from "./integrations/DiscordIntegrationPlugin";
 import { checkGuildManageRights } from "./MemberAccessService";
 import { UNAVAILABLE_DISCORD_CLIENT } from "../utils/unavailableDiscordClient";
-import { invalidateOrganizationCaches, reRegisterOrphanedGuild, UNIQUE_VIOLATION, type OrganizationCaller } from "./OrganizationService";
+import { UNIQUE_VIOLATION } from "../utils/postgresErrors";
+import { invalidateOrganizationCaches, reRegisterOrphanedGuild, type OrganizationCaller } from "./OrganizationSupport";
 
 // Intégrations d'une organisation (Discord, Twitch…) : rattachement de serveur, reprise d'une org shell,
 // validation des salons, secrets chiffrés et révocation des accès à la désactivation.

@@ -4,7 +4,8 @@ import { WebRegisterTeamSchema, WebReportScoreSchema, WebUpdateRosterSchema } fr
 import { sendServerError } from "../utils/serverError";
 import { checkInTeam } from "../services/PlayerCheckinService";
 import { contestScore, reportScore } from "../services/PlayerMatchService";
-import { registerTeam, unregisterTeam, updateRoster, type PlayerCaller } from "../services/PlayerRegistrationService";
+import { registerTeam, unregisterTeam, updateRoster } from "../services/PlayerRegistrationService";
+import type { PlayerCaller } from "../services/PlayerCaller";
 
 // Routes joueur Web (capitaines / staff) : identité de l'appelant + validation Zod + appel du service + réponse HTTP.
 // La logique métier vit dans PlayerRegistrationService, PlayerCheckinService et PlayerMatchService.

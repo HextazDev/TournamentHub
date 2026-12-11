@@ -10,19 +10,10 @@ const botSrc = path.join(repoRoot, "apps/bot/src");
 const sharedSrc = path.join(repoRoot, "packages/shared/src");
 
 const MAX_LINES = 600;
-const SIZE_GUARDED_FILES = [
-  "services/ScoreService.ts",
-  "services/PhaseAdvancementService.ts",
-  "services/RegistrationService.ts",
-  "services/LifecycleService.ts",
-  "routes/PlayerRouter.ts",
-  "routes/OrganizationRouter.ts",
-  "routes/DiscordListRouter.ts",
-  "routes/TeamRouter.ts",
-  "services/RoundRobinGeneratorService.ts",
-  "services/SwissGeneratorService.ts",
-  "index.ts",
-];
+// Tous les services et routeurs sont gardés, y compris ceux créés après coup ; une exception doit citer son issue.
+const SIZE_EXEMPTIONS: Record<string, string> = {
+  "routes/TournamentRouter.ts": "#182",
+};
 
 function listTsFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -55,8 +46,21 @@ describe("Architecture du bot (#160)", () => {
     expect(listTsFiles(sharedSrc).flatMap(findAnyKeywords)).toEqual([]);
   });
 
-  it.each(SIZE_GUARDED_FILES)(`%s ne dépasse pas ${MAX_LINES} lignes`, (relative) => {
+  const sizeGuardedFiles = [
+    ...listTsFiles(path.join(botSrc, "services")),
+    ...listTsFiles(path.join(botSrc, "routes")),
+    path.join(botSrc, "index.ts"),
+  ]
+    .map((file) => path.relative(botSrc, file).split(path.sep).join("/"))
+    .filter((relative) => !(relative in SIZE_EXEMPTIONS));
+
+  it.each(sizeGuardedFiles)(`%s ne dépasse pas ${MAX_LINES} lignes`, (relative) => {
     const lines = fs.readFileSync(path.join(botSrc, relative), "utf8").split("\n").length;
     expect(lines).toBeLessThanOrEqual(MAX_LINES);
+  });
+
+  it.each(Object.keys(SIZE_EXEMPTIONS))("l'exception de taille %s est toujours nécessaire", (relative) => {
+    const lines = fs.readFileSync(path.join(botSrc, relative), "utf8").split("\n").length;
+    expect(lines).toBeGreaterThan(MAX_LINES);
   });
 });

@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Client } from "discord.js";
 import {
   getRequiredTeamSize,
   isSyntheticDiscordId,
@@ -16,22 +15,17 @@ import {
 import { supabase } from "../lib/supabase";
 import { logger } from "../utils/logger";
 import { DomainError } from "../utils/serverError";
+import { UNIQUE_VIOLATION } from "../utils/postgresErrors";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
 import { hasPresenceFailure, removePresence } from "./CaptainPresenceService";
 import { IntegrationBus } from "./IntegrationBus";
 import type { DiscordClientLike } from "./MemberAccessService";
+import type { PlayerCaller } from "./PlayerCaller";
 
 // Inscription Web autonome d'une équipe par son capitaine (INT-02) : création, édition du roster, désinscription.
 // Les refus métier sont levés en `DomainError` (statut 4xx + code stable), relayés tels quels par `PlayerRouter`.
 
-const UNIQUE_VIOLATION = "23505";
 const ROSTER_LOCKED_ERRCODE = "P0001";
-
-/** Appelant authentifié d'une route joueur et client Discord éventuel (`app.locals.discordClient`). */
-export interface PlayerCaller {
-  callerId: string;
-  discordClient: Client | undefined;
-}
 
 interface NormalizedRosterMember {
   id?: string;

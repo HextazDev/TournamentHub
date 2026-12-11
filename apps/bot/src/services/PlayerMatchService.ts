@@ -9,22 +9,26 @@ import type { MatchCompletionSource } from "./MatchAnnouncementService";
 import { resolveMemberAccess } from "./MemberAccessService";
 import { UNAVAILABLE_DISCORD_CLIENT } from "../utils/unavailableDiscordClient";
 import { PhaseAdvancementService, type ProgressMatchRef } from "./PhaseAdvancementService";
-import type { PlayerCaller } from "./PlayerRegistrationService";
+import type { PlayerCaller } from "./PlayerCaller";
 
 // Saisie, validation et contestation des scores sur le Web par les capitaines et le staff (SEC-30 / SEC-31 / SCR-05 / SCR-11 / SCR-12).
 
 type MatchRecord = Record<string, unknown>;
+/** Ligne `matches` validée à la frontière de `reportScore` : identifiant et phase garantis. */
+type ReportedMatch = MatchRecord & { id: string; phase_id: string };
+
+const isReportedMatch = (row: MatchRecord): row is ReportedMatch =>
+  typeof row.id === "string" && typeof row.phase_id === "string";
 
 const stringOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
 
 /** Ligne `matches` brute (`select("*")`) ➜ référence typée attendue par la progression du bracket. */
-function toProgressMatchRef(match: MatchRecord): ProgressMatchRef | null {
-  if (typeof match.id !== "string") return null;
+function toProgressMatchRef(match: ReportedMatch): ProgressMatchRef {
   return {
     id: match.id,
     status: stringOrNull(match.status),
-    phase_id: stringOrNull(match.phase_id),
+    phase_id: match.phase_id,
     group_id: stringOrNull(match.group_id),
     discord_channel_id: stringOrNull(match.discord_channel_id),
     round_number: numberOrNull(match.round_number),
@@ -38,7 +42,7 @@ function toProgressMatchRef(match: MatchRecord): ProgressMatchRef | null {
 async function completeMatch(
   discordClient: Client | undefined,
   organizationId: string | null | undefined,
-  match: MatchRecord,
+  match: ReportedMatch,
   team1Score: number,
   team2Score: number,
   source: MatchCompletionSource,
@@ -57,10 +61,10 @@ async function completeMatch(
   const activeClient = activeGuildId ? discordClient : undefined;
 
   const integrationWarnings =
-    typeof organizationId === "string" && typeof match.id === "string"
+    typeof organizationId === "string"
       ? await IntegrationBus.emit("onMatchCompleted", {
           organizationId,
-          ...(typeof match.phase_id === "string" ? { phaseId: match.phase_id } : {}),
+          phaseId: match.phase_id,
           matchId: match.id,
           ...(activeGuildId ? { guildId: activeGuildId } : {}),
           ...(activeClient ? { discordClient: activeClient } : {}),
@@ -74,17 +78,14 @@ async function completeMatch(
         })
       : [];
 
-  const progressRef = toProgressMatchRef(match);
-  if (progressRef) {
-    await PhaseAdvancementService.progressTeams(
-      progressRef,
-      undefined,
-      isDraw ? null : team1Won ? team1 : team2,
-      isDraw ? null : team1Won ? team2 : team1,
-      activeClient,
-      { expectedGuildId: activeGuildId },
-    );
-  }
+  await PhaseAdvancementService.progressTeams(
+    toProgressMatchRef(match),
+    undefined,
+    isDraw ? null : team1Won ? team1 : team2,
+    isDraw ? null : team1Won ? team2 : team1,
+    activeClient,
+    { expectedGuildId: activeGuildId },
+  );
 
   return integrationWarnings;
 }
@@ -97,10 +98,11 @@ export async function reportScore({ callerId, discordClient }: PlayerCaller, mat
     .eq("id", matchId)
     .maybeSingle();
   if (matchErr) throw matchErr;
-  const match = matchData as Record<string, unknown> | null;
-  if (!match || typeof match.phase_id !== "string") {
+  const row = matchData as MatchRecord | null;
+  if (!row || !isReportedMatch(row)) {
     throw new DomainError(404, "Match not found");
   }
+  const match = row;
 
   if (match.status === "COMPLETED" || match.status === "FF" || match.status === "BYE") {
     throw new DomainError(400, "Ce match est déjà terminé.", { code: "MATCH_FINISHED" });

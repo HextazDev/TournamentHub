@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, type GuildMember, type GuildBasedChannel, type Guild } from "discord.js";
+import { PermissionFlagsBits } from "discord.js";
 import { logger } from "../utils/logger";
 
 export type ChannelAccessResult =

@@ -2,7 +2,7 @@ import { supabase } from "../lib/supabase";
 import { DomainError } from "../utils/serverError";
 import { isCheckinWindowOpen } from "../utils/manualTeamCheckin";
 import { IntegrationBus } from "./IntegrationBus";
-import type { PlayerCaller } from "./PlayerRegistrationService";
+import type { PlayerCaller } from "./PlayerCaller";
 import { verifyTeamRosterForCheckin } from "./RosterCheckinService";
 
 /** POST /api/player/tournaments/:tournamentId/checkin : check-in autonome du capitaine (SEC-30 / INT-02, fenêtre ARC-01 / AUTO-03). */

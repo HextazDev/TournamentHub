@@ -448,7 +448,9 @@ export class ScoreService {
 
       // Leaderboard calculation for group matches
       if (match.group_id) {
-        LeaderboardService.calculateGroupStandings(match.group_id).catch(console.error);
+        LeaderboardService.calculateGroupStandings(match.group_id).catch((err: unknown) => {
+          logger.error(`[ScoreService] Échec du recalcul du classement du groupe ${match.group_id}:`, err);
+        });
       }
 
       await IntegrationBus.emit("onMatchCompleted", {

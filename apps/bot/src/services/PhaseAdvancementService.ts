@@ -306,7 +306,9 @@ export class PhaseAdvancementService {
     // 0. Handle Swiss format auto-progression
     if (match.phase_id && phase && phase.format === "SWISS") {
       // Recalculate Swiss standings to make sure they are up-to-date
-      await LeaderboardService.calculateSwissStandings(match.phase_id).catch(console.error);
+      await LeaderboardService.calculateSwissStandings(match.phase_id).catch((err: unknown) => {
+        logger.error(`[PhaseAdvancementService] Échec du recalcul du classement suisse (phase ${match.phase_id}):`, err);
+      });
 
       // SWS-07 : un match suisse porte toujours sa ronde ; sans elle, la ronde ne peut être ni close ni suivie.
       const currentRound = match.round_number;
@@ -343,7 +345,9 @@ export class PhaseAdvancementService {
             if (client && phase.tournament_id) {
               const activeGuildId = await getExpectedGuildId();
               if (activeGuildId) {
-                await LifecycleService.syncPhaseChannels(match.phase_id, activeGuildId, client).catch(console.error);
+                await LifecycleService.syncPhaseChannels(match.phase_id, activeGuildId, client).catch((err: unknown) => {
+                  logger.error(`[PhaseAdvancementService] Échec de synchronisation des salons de phase ${match.phase_id}:`, err);
+                });
               }
             }
 

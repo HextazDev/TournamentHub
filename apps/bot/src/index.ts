@@ -5,7 +5,6 @@ import { createHealthRouter } from "./routes/HealthRouter";
 import cors from "cors";
 import http from "http";
 import { logger } from "./utils/logger";
-import { sendServerError } from "./utils/serverError";
 import {
   authMiddleware,
   guildPermissionsHandler,

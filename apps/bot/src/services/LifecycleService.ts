@@ -11,6 +11,7 @@ import {
 import { supabase } from '../lib/supabase';
 import { tBot, getGuildLanguage } from '../i18n';
 import { DomainError } from '../utils/serverError';
+import { logger } from '../utils/logger';
 import { assertChannelInGuild } from '../utils/discordChannel';
 import { NO_DISCORD_MENTIONS } from '../utils/discordAnnouncement';
 import {
@@ -452,7 +453,7 @@ export class LifecycleService {
       return true;
 
     } catch (error) {
-      console.error('[LifecycleService] Error syncing phase channels:', error);
+      logger.error('[LifecycleService] Error syncing phase channels:', error);
       throw error;
     }
   }

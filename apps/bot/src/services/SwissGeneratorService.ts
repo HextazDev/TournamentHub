@@ -93,7 +93,9 @@ export class SwissGeneratorService {
     if (insertError) throw insertError;
 
     // Calculate Swiss standings immediately (handles the BYE team getting their point)
-    await LeaderboardService.calculateSwissStandings(phaseId).catch(console.error);
+    await LeaderboardService.calculateSwissStandings(phaseId).catch((err: unknown) => {
+      logger.error(`[SwissGeneratorService] Échec du recalcul du classement suisse (phase ${phaseId}):`, err);
+    });
   }
 
   /**
@@ -242,7 +244,9 @@ export class SwissGeneratorService {
     if (insertError) throw insertError;
 
     // Automatically recalculate Swiss standings to account for new BYE point
-    await LeaderboardService.calculateSwissStandings(phaseId).catch(console.error);
+    await LeaderboardService.calculateSwissStandings(phaseId).catch((err: unknown) => {
+      logger.error(`[SwissGeneratorService] Échec du recalcul du classement suisse (phase ${phaseId}):`, err);
+    });
     return true;
   }
 }

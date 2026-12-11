@@ -13,18 +13,15 @@ import {
   type UpsertTournamentStaffInput,
 } from "@hub/shared";
 import { supabase } from "../lib/supabase";
-import type { AdminCheck } from "../middleware/auth";
 import { DomainError } from "../utils/serverError";
-import { clearOrganizationCache, resolveOrganization, verifyTournamentOrganization, type ResolvedOrganization } from "../utils/tenant";
-import { refreshGuildAccess, type GuildFetcher } from "./AccessRefreshService";
-import { GuildRegistryService } from "./GuildRegistryService";
-import { invalidateGuildAccess } from "./MemberAccessService";
+import { UNIQUE_VIOLATION } from "../utils/postgresErrors";
+import { resolveOrganization, verifyTournamentOrganization } from "../utils/tenant";
+import { invalidateOrganizationCaches, reRegisterOrphanedGuild, type OrganizationCaller } from "./OrganizationSupport";
 
 // Gestion d'une organisation (profil, membres natifs, invitations, staff de tournoi).
 // L'authentification et le contrôle `canPerform` restent dans `OrganizationRouter` ; les refus métier sont des `DomainError`.
 
-export const UNIQUE_VIOLATION = "23505";
-export const QUOTA_EXCEEDED = "HT001";
+const QUOTA_EXCEEDED = "HT001";
 const LAST_OWNER = "HT002";
 const INVALID_INVITE = "HT003";
 const INVALID_TRANSFER = "HT004";
@@ -32,35 +29,6 @@ const INVALID_TRANSFER = "HT004";
 type AcceptInviteInput = z.infer<typeof AcceptInviteSchema>;
 type CreateInviteInput = z.infer<typeof CreateInviteSchema>;
 type TransferOwnershipInput = z.infer<typeof TransferOwnershipSchema>;
-
-/** Appelant authentifié et autorisé sur l'organisation (résultat de `authorize` dans le routeur). */
-export interface OrganizationCaller {
-  callerId: string;
-  org: ResolvedOrganization;
-  access: AdminCheck["access"];
-}
-
-/** Une même décision d'accès est mise en cache sous chaque identifiant de l'organisation (UUID, slug, serveur). */
-export function invalidateOrganizationCaches(org: ResolvedOrganization, extraGuildId?: string | null): void {
-  invalidateGuildAccess(org.id);
-  invalidateGuildAccess(org.slug);
-  if (org.discordGuildId) invalidateGuildAccess(org.discordGuildId);
-  if (extraGuildId) invalidateGuildAccess(extraGuildId);
-  clearOrganizationCache();
-}
-
-/**
- * DISC-16 (#105) : quand un serveur Discord perd son intégration (suppression d'organisation, changement ou
- * retrait du serveur lié) alors que le bot y est toujours présent, le réenregistrer immédiatement pour éviter
- * qu'il n'apparaisse « Bot non installé » sur `/admin`, puis resynchroniser son annuaire en arrière-plan.
- */
-export async function reRegisterOrphanedGuild(client: GuildFetcher, guildId: string): Promise<void> {
-  const registered = await GuildRegistryService.reRegisterGuildById(client, guildId);
-  if (registered) {
-    clearOrganizationCache();
-    refreshGuildAccess(client, guildId);
-  }
-}
 
 const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");
 
