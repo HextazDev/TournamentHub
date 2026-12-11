@@ -1,6 +1,7 @@
 import type { Client } from "discord.js";
 import { Router, type Request, type Response } from "express";
 import { WebRegisterTeamSchema, WebReportScoreSchema, WebUpdateRosterSchema } from "@hub/shared";
+import { getCallerDiscordId } from "../utils/caller";
 import { sendServerError } from "../utils/serverError";
 import { checkInTeam } from "../services/PlayerCheckinService";
 import { contestScore, reportScore } from "../services/PlayerMatchService";
@@ -12,20 +13,9 @@ import type { PlayerCaller } from "../services/PlayerCaller";
 
 export const playerRouter = Router();
 
-/**
- * Identité de l'appelant. CLN-05 : la confiance en `x-discord-user-id` ne tient QUE parce que
- * `authMiddleware` exige le Bearer BOT_API_SECRET sur tout `/api` et que ce header est injecté
- * côté serveur par le proxy Next.js — jamais par le client. Ne jamais monter ces routes sans ce middleware.
- */
-function getCallerId(req: Request): string | null {
-  const fromHeader = req.headers["x-discord-user-id"];
-  if (typeof fromHeader === "string" && fromHeader.length > 0) return fromHeader;
-  return req.adminCheck?.discordId ?? null;
-}
-
 /** Appelant authentifié, ou réponse 401 envoyée et `null`. */
 function requireCaller(req: Request, res: Response): PlayerCaller | null {
-  const callerId = getCallerId(req);
+  const callerId = getCallerDiscordId(req);
   if (!callerId) {
     res.status(401).json({ error: "User identity required", code: "NOT_LOGGED_IN" });
     return null;

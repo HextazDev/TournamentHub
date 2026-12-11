@@ -165,7 +165,7 @@ async function runGuildSync(guildId: string, state: GuildRefreshState): Promise<
   }
 }
 
-async function enqueueDirectoryResync(client: GuildFetcher, tenantId: string): Promise<void> {
+async function enqueueDirectoryResync(client: GuildFetcher | undefined, tenantId: string): Promise<void> {
   pruneExpiredStates(Date.now());
   const org = await resolveOrganization(tenantId);
   if (!org) return;
@@ -173,8 +173,8 @@ async function enqueueDirectoryResync(client: GuildFetcher, tenantId: string): P
   invalidateGuildAccess(org.id);
   invalidateGuildAccess(org.slug);
   if (org.discordGuildId) invalidateGuildAccess(org.discordGuildId);
-  // Organisation sans Discord actif : aucun annuaire à reconstruire.
-  if (!org.discordEnabled || !org.discordGuildId) return;
+  // Organisation sans Discord actif, ou bot déconnecté : invalidation seule, aucun annuaire à reconstruire.
+  if (!client || !org.discordEnabled || !org.discordGuildId) return;
 
   const guildId = org.discordGuildId;
   let state = refreshStates.get(guildId);
@@ -218,7 +218,7 @@ async function enqueueDirectoryResync(client: GuildFetcher, tenantId: string): P
  * regroupé par serveur (une seule synchro en vol, fenêtre minimale entre deux appels réussis) avec rejeu
  * borné sur `GatewayRateLimitError`. Toute erreur est journalisée ; aucune promesse ne reste non gérée.
  */
-export function refreshGuildAccess(client: GuildFetcher, guildId: string): void {
+export function refreshGuildAccess(client: GuildFetcher | undefined, guildId: string): void {
   invalidateGuildAccess(guildId);
   runWithoutRequestTenantCache(() => {
     enqueueDirectoryResync(client, guildId).catch((error: unknown) => {

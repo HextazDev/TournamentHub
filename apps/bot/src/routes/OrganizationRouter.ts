@@ -18,6 +18,7 @@ import { sendServerError } from "../utils/serverError";
 import { resolveOrganization, verifyTournamentOrganization } from "../utils/tenant";
 import { resolveMemberAccess } from "../services/MemberAccessService";
 import { UNAVAILABLE_DISCORD_CLIENT } from "../utils/unavailableDiscordClient";
+import { getCallerDiscordId } from "../utils/caller";
 import { updateIntegration } from "../services/OrganizationIntegrationService";
 import {
   acceptInvite,
@@ -41,22 +42,10 @@ import {
 
 export const organizationRouter = Router();
 
-/**
- * Identité de l'appelant. CLN-05 : la confiance en `x-discord-user-id` ne tient QUE parce que
- * `authMiddleware` exige le Bearer BOT_API_SECRET sur tout `/api` et que ce header est injecté
- * côté serveur par le proxy Next.js — jamais par le client. Ne jamais monter ces routes sans ce middleware.
- */
-function getCallerId(req: Request): string | null {
-  const fromCheck = req.adminCheck?.discordId;
-  if (fromCheck) return fromCheck;
-  const fromHeader = req.headers["x-discord-user-id"];
-  return typeof fromHeader === "string" && fromHeader.length > 0 ? fromHeader : null;
-}
-
 const discordClientOf = (req: Request): Client | undefined => req.app?.locals?.discordClient as Client | undefined;
 
 async function resolveCallerOrgAccess(req: Request, orgIdentifier: string) {
-  const callerId = getCallerId(req);
+  const callerId = getCallerDiscordId(req);
   if (!callerId) return { ok: false as const, status: 401, code: "NOT_LOGGED_IN", error: "User identity required" };
 
   const org = await resolveOrganization(orgIdentifier);
@@ -101,7 +90,7 @@ async function authorize(req: Request, res: Response, orgId: string, action: Org
 // POST /api/organizations — Créer une organisation 100 % Web sans serveur Discord (SEC-27)
 organizationRouter.post("/", async (req, res) => {
   try {
-    const callerId = getCallerId(req);
+    const callerId = getCallerDiscordId(req);
     if (!callerId) {
       return res.status(401).json({ error: "User identity required", code: "NOT_LOGGED_IN" });
     }
@@ -119,7 +108,7 @@ organizationRouter.post("/", async (req, res) => {
 // POST /api/organizations/invites/accept — Accepter une invitation à usage unique (RFC Q2.4)
 organizationRouter.post("/invites/accept", async (req, res) => {
   try {
-    const callerId = getCallerId(req);
+    const callerId = getCallerDiscordId(req);
     if (!callerId) {
       return res.status(401).json({ error: "User identity required", code: "NOT_LOGGED_IN" });
     }
