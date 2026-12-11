@@ -117,13 +117,6 @@ export interface IntegrationWarning {
   code: IntegrationWarningCode;
 }
 
-/**
- * SCR-07 (#157) : le score est enregistré mais le placement au match suivant a échoué (RPC `assign_team_to_match`).
- * Signalé à l'appelant au lieu d'un `500` ; un TO rejoue la progression en re-forçant le score (assignation idempotente).
- */
-export const BRACKET_PROGRESSION_FAILED = "BRACKET_PROGRESSION_FAILED" as const;
-export type ProgressionOutcome = "PROGRESSED" | typeof BRACKET_PROGRESSION_FAILED;
-
 const PUBLIC_CONTACT_URL_REGEX =
   /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,63}(?::[0-9]{1,5})?(?:[/?#][^\s]*)?$/;
 

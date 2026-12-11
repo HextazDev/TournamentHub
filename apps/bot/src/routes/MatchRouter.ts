@@ -4,7 +4,7 @@ import { ScoreService, type MatchCompletionSource } from "../services/ScoreServi
 import { LeaderboardService } from "../services/LeaderboardService";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { getAuthenticatedGuildId, resolveOrganization, verifyMatchOrganization } from "../utils/tenant";
-import { BRACKET_PROGRESSION_FAILED, ForceScoreSchema } from "@hub/shared";
+import { ForceScoreSchema } from "@hub/shared";
 import { sendServerError } from "../utils/serverError";
 import { requireTournamentScope, tournamentFrom } from "../middleware/auth";
 
@@ -92,17 +92,11 @@ matchRouter.put("/:id/force-score", requireTournamentScope(tournamentFrom.match(
         })
       : [];
 
-    // SCR-07 : le score forcé est persisté ; un échec de progression est signalé (rejouable en re-forçant), jamais un 500.
-    const progression = await ScoreService.progressTeamsAfterScore(updatedMatch, undefined, winnerId, loserId, discordClient, {
+    await ScoreService.progressTeams(updatedMatch, undefined, winnerId, loserId, discordClient, {
       expectedGuildId: activeGuildId,
     });
 
-    res.status(200).json({
-      message: "Score forced and bracket updated",
-      match: updatedMatch,
-      integrationWarnings,
-      ...(progression === BRACKET_PROGRESSION_FAILED ? { progressionWarning: BRACKET_PROGRESSION_FAILED } : {}),
-    });
+    res.status(200).json({ message: "Score forced and bracket updated", match: updatedMatch, integrationWarnings });
   } catch (error: unknown) {
     sendServerError(res, error, "MatchRouter.forceScore");
   }

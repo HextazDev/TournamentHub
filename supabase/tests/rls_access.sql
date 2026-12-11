@@ -954,24 +954,6 @@ BEGIN
      OR (SELECT count(*) FROM matches WHERE phase_id = v_pid AND group_id IS NOT NULL) <> 1 THEN
     RAISE EXCEPTION '#157 (RR-01): état post-régénération incohérent' USING ERRCODE = 'assert_failure';
   END IF;
-
-  -- SCR-09 : un match réel commencé (même à 0-0) bloque toute régénération, sans suppression
-  UPDATE matches SET status = 'IN_PROGRESS' WHERE phase_id = v_pid;
-  BEGIN
-    PERFORM * FROM public.regenerate_round_robin_groups(
-      v_pid,
-      jsonb_build_array(
-        jsonb_build_object('index', 1, 'name', 'Groupe 1', 'team_ids', jsonb_build_array(v_team_1::TEXT, v_team_2::TEXT))
-      ),
-      '[]'::jsonb
-    );
-    RAISE EXCEPTION '#157 (SCR-09): régénération acceptée alors qu''un match a commencé' USING ERRCODE = 'assert_failure';
-  EXCEPTION WHEN SQLSTATE 'P0001' THEN
-    NULL;
-  END;
-  IF (SELECT count(*) FROM matches WHERE phase_id = v_pid) <> 1 THEN
-    RAISE EXCEPTION '#157 (SCR-09): matchs supprimés malgré un match commencé' USING ERRCODE = 'assert_failure';
-  END IF;
 END $$;
 
 SELECT 'RLS OK' AS result;

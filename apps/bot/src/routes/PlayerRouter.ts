@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Client } from "discord.js";
 import { Router, type Request } from "express";
 import {
-  BRACKET_PROGRESSION_FAILED,
   canPerform,
   getRequiredTeamSize,
   isSyntheticDiscordId,
@@ -186,7 +185,7 @@ async function completeMatch(
   team1Score: number,
   team2Score: number,
   source: MatchCompletionSource,
-): Promise<{ integrationWarnings: IntegrationWarning[]; progressionWarning?: typeof BRACKET_PROGRESSION_FAILED }> {
+): Promise<IntegrationWarning[]> {
   const team1 = typeof match.team1_id === "string" ? match.team1_id : null;
   const team2 = typeof match.team2_id === "string" ? match.team2_id : null;
   const team1Won = team1Score > team2Score;
@@ -218,8 +217,7 @@ async function completeMatch(
         })
       : [];
 
-  // SCR-07 : le score est persisté ; un échec de progression est signalé au client, jamais transformé en 500.
-  const progression = await ScoreService.progressTeamsAfterScore(
+  await ScoreService.progressTeams(
     match,
     undefined,
     isDraw ? null : team1Won ? team1 : team2,
@@ -228,9 +226,7 @@ async function completeMatch(
     { expectedGuildId: activeGuildId },
   );
 
-  return progression === BRACKET_PROGRESSION_FAILED
-    ? { integrationWarnings, progressionWarning: BRACKET_PROGRESSION_FAILED }
-    : { integrationWarnings };
+  return integrationWarnings;
 }
 
 // POST /api/player/tournaments/:tournamentId/register — Inscription autonome d'une équipe sur le Web (INT-02)
@@ -836,7 +832,7 @@ playerRouter.post("/matches/:matchId/report-score", async (req, res) => {
         return res.status(400).json({ error: "Ce match est déjà terminé.", code: "MATCH_FINISHED" });
       }
 
-      const completion = await completeMatch(
+      const integrationWarnings = await completeMatch(
         req,
         tObj.organization_id,
         { ...match, team1_score, team2_score, status: "COMPLETED" },
@@ -844,7 +840,7 @@ playerRouter.post("/matches/:matchId/report-score", async (req, res) => {
         team2_score,
         "WEB_STAFF",
       );
-      return res.status(200).json({ message: "Score validé par le staff", match: updated[0], ...completion });
+      return res.status(200).json({ message: "Score validé par le staff", match: updated[0], integrationWarnings });
     }
 
     if (!callerTeam) {
@@ -923,8 +919,8 @@ playerRouter.post("/matches/:matchId/report-score", async (req, res) => {
       }
 
       const completedMatch = { ...match, status: "COMPLETED" };
-      const completion = await completeMatch(req, tObj.organization_id, completedMatch, team1_score, team2_score, "WEB_CAPTAIN");
-      return res.status(200).json({ message: "Score validé avec succès", match: completedMatch, ...completion });
+      const integrationWarnings = await completeMatch(req, tObj.organization_id, completedMatch, team1_score, team2_score, "WEB_CAPTAIN");
+      return res.status(200).json({ message: "Score validé avec succès", match: completedMatch, integrationWarnings });
     }
 
     // 4. Match contesté : seul le staff peut encore trancher (branche 1).

@@ -612,7 +612,6 @@ export const en: typeof fr = {
     resultHeader: "Result",
     byeExempt: "BYE (Exempt)",
     updateError: "Could not update match.",
-    progressionWarning: "Score saved, but placing teams into the next match failed. Force this score again to retry the progression.",
     updateSuccess: "Match updated successfully!",
     waitingValidationStatus: "Awaiting validation",
     manualAdvanceBanner: "Manual progression is enabled: advance teams to the next round whenever you are ready.",

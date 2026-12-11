@@ -117,7 +117,6 @@ export const fr = {
     matchResultSummary: "🔹 **{team1}** : **{score1}**\n🔹 **{team2}** : **{score2}**",
     matchResultSummaryWithNumber: "**Match #{number}**\n\n🔹 **{team1}** : **{score1}**\n🔹 **{team2}** : **{score2}**",
     matchFinished: "Match terminé !",
-    progressionFailed: "⚠️ Score validé, mais le placement au match suivant a échoué. Contactez un TO : il doit re-forcer ce score depuis le panel web.",
     drawMatchNotice: "⚠️ **MATCH NUL** pour le Match #{matchNumber}.\nLe système ne peut pas déterminer de vainqueur pour l'auto-routing.\n{toPing} - Une intervention manuelle est requise via le panel web.",
     newBracketMatch: "⚔️ **NOUVEAU MATCH DE BRACKET** ⚔️\n👉 L'équipe **{team1}**{cap1} affronte l'équipe **{team2}**{cap2} !\nPréparez-vous.",
     swissRoundGenerated: "🇨🇭 Ronde {round} générée !",

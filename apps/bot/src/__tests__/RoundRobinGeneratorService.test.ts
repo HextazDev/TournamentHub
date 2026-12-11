@@ -189,7 +189,7 @@ describe("RoundRobinGeneratorService.generateGroups — contrat RPC (RR-01)", ()
   });
 
   it.each([
-    ["P0001", "Cannot regenerate groups: some matches have already started."],
+    ["P0001", "One or more teams do not belong to phase phase-1"],
     ["22023", "Invalid group specification"],
   ])("traduit le refus SQL %s en DomainError(400) sans recalcul de classement", async (code, message) => {
     const fake = setupPhaseTeams(seeded(2));

@@ -2,8 +2,8 @@
 -- 1. `create_team_with_members` (REG-06) : revérifie l'ouverture des inscriptions sous verrou (AUTO-02) puis crée une équipe
 --    et ses membres dans une transaction unique (zéro équipe orpheline).
 -- 2. `purge_absent_teams` (AUTO-03 / LCH-04) : supprime atomiquement les équipes non check-in absentes de `phase_teams`.
--- 3. `regenerate_round_robin_groups` (RR-01) : valide le contrat du payload (types, UUID, doublons), l'appartenance à la phase
---    et l'absence de match commencé (SCR-09) AVANT toute suppression, puis régénère groupes, `phase_teams` et `matches` atomiquement.
+-- 3. `regenerate_round_robin_groups` (RR-01) : valide le contrat du payload (types, UUID, doublons) et l'appartenance à la phase
+--    AVANT toute suppression, puis régénère groupes, `phase_teams` et `matches` atomiquement.
 
 -- 1. REG-06 : Création atomique d'une équipe et de son roster (Discord)
 CREATE OR REPLACE FUNCTION public.create_team_with_members(
@@ -198,18 +198,6 @@ BEGIN
 
   IF p_matches IS NULL OR jsonb_typeof(p_matches) <> 'array' THEN
     RAISE EXCEPTION 'Matches payload must be a JSON array' USING ERRCODE = '22023';
-  END IF;
-
-  -- SCR-09 (défense en profondeur) : jamais de régénération une fois un match réel commencé (même à 0-0).
-  IF EXISTS (
-    SELECT 1
-    FROM public.matches AS m
-    WHERE m.phase_id = p_phase_id
-      AND m.team1_id IS NOT NULL
-      AND m.team2_id IS NOT NULL
-      AND (COALESCE(m.status, 'PENDING') <> 'PENDING' OR COALESCE(m.team1_score, 0) > 0 OR COALESCE(m.team2_score, 0) > 0)
-  ) THEN
-    RAISE EXCEPTION 'Cannot regenerate groups: some matches have already started.' USING ERRCODE = 'P0001';
   END IF;
 
   v_group_count := jsonb_array_length(p_groups);

@@ -6,7 +6,7 @@ import { LifecycleService } from "./LifecycleService";
 import { IntegrationBus } from "./IntegrationBus";
 import { tBot, getGuildLanguage, getPhaseLanguage, isBotLocale, resolveDiscordFallbackLocale, type BotLocale } from "../i18n";
 import { logger } from "../utils/logger";
-import { BRACKET_PROGRESSION_FAILED, isFinishedMatchStatus, isSyntheticDiscordId, type ProgressionOutcome, readTournamentAutomationSettings, readTournamentDiscordConfig, renderAnnouncementTemplate, sanitizeDiscordMentions } from "@hub/shared";
+import { isFinishedMatchStatus, isSyntheticDiscordId, readTournamentAutomationSettings, readTournamentDiscordConfig, renderAnnouncementTemplate, sanitizeDiscordMentions } from "@hub/shared";
 import { resolveActiveDiscordGuild, resolveOrganization, unwrapSingle, type ResolvedOrganization } from "../utils/tenant";
 import { assertChannelInGuild, isChannelInGuild } from "../utils/discordChannel";
 import { truncateDiscordText } from "../utils/discordText";
@@ -678,19 +678,14 @@ export class ScoreService {
       });
 
       // Auto-routing in bracket : en flux éphémère (/score), préférer le salon de match/phase résolu plutôt que le salon de commande.
-      let progression: ProgressionOutcome = "PROGRESSED";
       if (isEphemeralMessage) {
-        progression = publicTargetChannel
-          ? await this.progressTeamsAfterScore(match, publicTargetChannel, winnerId, loserId, interaction.client)
-          : await this.progressTeamsAfterScore(match, undefined, winnerId, loserId, interaction.client, { expectedGuildId });
+        if (publicTargetChannel) {
+          await this.progressTeams(match, publicTargetChannel, winnerId, loserId, interaction.client);
+        } else {
+          await this.progressTeams(match, undefined, winnerId, loserId, interaction.client, { expectedGuildId });
+        }
       } else if (interaction.channel && "send" in interaction.channel) {
-        progression = await this.progressTeamsAfterScore(match, interaction.channel as TextChannel, winnerId, loserId, interaction.client);
-      }
-      // SCR-07 : le score reste validé ; le capitaine est prévenu que le placement au match suivant attend un TO.
-      if (progression === BRACKET_PROGRESSION_FAILED) {
-        await interaction
-          .followUp({ content: tBot(lang, "score.progressionFailed"), ephemeral: true })
-          .catch((err: unknown) => logger.warn(`[ScoreService] Échec d'avertissement de progression pour ${matchId}:`, err));
+        await this.progressTeams(match, interaction.channel as TextChannel, winnerId, loserId, interaction.client);
       }
     }
   }
@@ -1097,23 +1092,6 @@ export class ScoreService {
       advancedCount,
       nextRoundGenerated: false,
     };
-  }
-
-  /**
-   * SCR-07 : progression lancée APRÈS la persistance du score. Un échec est journalisé et renvoyé à l'appelant,
-   * qui informe l'utilisateur sans prétendre que le score n'a pas été enregistré.
-   */
-  public static async progressTeamsAfterScore(
-    ...args: Parameters<typeof ScoreService.progressTeams>
-  ): Promise<ProgressionOutcome> {
-    try {
-      await this.progressTeams(...args);
-      return "PROGRESSED";
-    } catch (error: unknown) {
-      const [match] = args;
-      logger.error(`[ScoreService] Progression échouée après validation du score (match=${String(match?.id)}) :`, error);
-      return BRACKET_PROGRESSION_FAILED;
-    }
   }
 
   public static async progressTeams(

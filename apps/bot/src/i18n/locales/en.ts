@@ -119,7 +119,6 @@ export const en: typeof fr = {
     matchResultSummary: "🔹 **{team1}** : **{score1}**\n🔹 **{team2}** : **{score2}**",
     matchResultSummaryWithNumber: "**Match #{number}**\n\n🔹 **{team1}** : **{score1}**\n🔹 **{team2}** : **{score2}**",
     matchFinished: "Match completed!",
-    progressionFailed: "⚠️ Score validated, but placing teams into the next match failed. Contact a TO: they must re-force this score from the web panel.",
     drawMatchNotice: "⚠️ **DRAW MATCH** for Match #{matchNumber}.\nThe system cannot determine a winner for auto-routing.\n{toPing} - Manual intervention required via web panel.",
     newBracketMatch: "⚔️ **NEW BRACKET MATCH** ⚔️\n👉 Team **{team1}**{cap1} faces Team **{team2}**{cap2}!\nGet ready.",
     swissRoundGenerated: "🇨🇭 Round {round} generated!",
