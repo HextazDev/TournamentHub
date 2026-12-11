@@ -5,6 +5,7 @@ export * from "./domain/access";
 export * from "./domain/automation";
 export * from "./domain/discord";
 export * from "./domain/playerId";
+export * from "./domain/phase";
 export * from "./domain/standings";
 export * from "./schemas/organization";
 export * from "./schemas/tournament";

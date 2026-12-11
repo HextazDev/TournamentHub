@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlainObject } from "../internal/helpers";
 import type { CheckinMode } from "./constants";
 
 // Moteur d'automatisation granulaire par tournoi (tournaments.automation_settings, #21)
@@ -81,7 +82,7 @@ export function readTournamentAutomationSettings(tournament: {
   checkin_mode?: unknown;
 }): TournamentAutomationSettings {
   const raw = tournament.automation_settings;
-  const record = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const record = isPlainObject(raw) ? raw : {};
   const fallbackCheckinMode: AutomationCheckinMode =
     tournament.checkin_mode === "DISABLED" ? "DISABLED" : AUTOMATION_PRESET_AUTO.checkin_mode;
 

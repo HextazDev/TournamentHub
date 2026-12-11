@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import * as shared from "@hub/shared";
 import type {
@@ -89,8 +90,8 @@ import type {
   WebUpdateRosterInput,
 } from "@hub/shared";
 
-// Vérification statique (tsc) de la parité complète des 84 types/interfaces exportés par @hub/shared (#159).
-type ExpectedSharedTypeContract = [
+// Vérification statique (tsc) de la rétrocompatibilité des 84 types/interfaces historiques de @hub/shared (#159).
+type LegacySharedTypeContract = [
   AccessDeniedCode,
   AccessSource,
   AutomationBracketProgression,
@@ -176,9 +177,11 @@ type ExpectedSharedTypeContract = [
   WebReportScoreInput,
   WebUpdateRosterInput,
 ];
-const _assertTypeCount: ExpectedSharedTypeContract["length"] = 84;
+type AssertExact<T extends 84> = T;
+export type _LegacySharedTypeCountCheck = AssertExact<LegacySharedTypeContract["length"]>;
 
-const EXPECTED_RUNTIME_EXPORTS = [
+// Contrat minimal des 138 exports runtime historiques (rétrocompatibilité sans bloquer les futurs ajouts).
+const REQUIRED_LEGACY_RUNTIME_EXPORTS = [
   "AUTOMATION_BRACKET_PROGRESSION_MODES",
   "AUTOMATION_CHECKIN_MODES",
   "AUTOMATION_PRESET_AUTO",
@@ -319,7 +322,9 @@ const EXPECTED_RUNTIME_EXPORTS = [
   "validatePlayerIdentifier",
 ] as const;
 
-const SHARED_SRC_DIR = path.resolve(__dirname, "../../../../packages/shared/src");
+const SHARED_PKG_DIR = path.resolve(__dirname, "../../../../packages/shared");
+const SHARED_SRC_DIR = path.join(SHARED_PKG_DIR, "src");
+const SHARED_INTERNAL_DIR = path.join(SHARED_SRC_DIR, "internal");
 const MAX_LINES_PER_MODULE = 400;
 
 function collectTypeScriptFiles(dir: string): string[] {
@@ -335,35 +340,125 @@ function collectTypeScriptFiles(dir: string): string[] {
   return files.sort();
 }
 
-function extractModuleSpecifiers(content: string): string[] {
+function countRealLines(content: string): number {
+  const normalized = content.replace(/\r?\n$/, "");
+  return normalized.length === 0 ? 0 : normalized.split(/\r?\n/).length;
+}
+
+/** Extrait tous les spécificateurs de modules (import/export statiques, import() dynamique, require()) via l'AST TS. */
+function extractModuleSpecifiers(filePath: string, content: string): string[] {
+  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true);
   const specifiers: string[] = [];
-  const regex = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(content)) !== null) {
-    const specifier = match[1];
-    if (specifier) specifiers.push(specifier);
+
+  function visit(node: ts.Node): void {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteral(node.moduleReference.expression)
+    ) {
+      specifiers.push(node.moduleReference.expression.text);
+    } else if (ts.isCallExpression(node)) {
+      const firstArg = node.arguments[0];
+      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === "require";
+      if ((isDynamicImport || isRequire) && firstArg && ts.isStringLiteral(firstArg)) {
+        specifiers.push(firstArg.text);
+      }
+    }
+    ts.forEachChild(node, visit);
   }
+
+  visit(sourceFile);
   return specifiers;
 }
 
+function hasExportModifier(node: ts.Node): boolean {
+  if (!ts.canHaveModifiers(node)) return false;
+  return (ts.getModifiers(node) ?? []).some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword);
+}
+
+/** Extrait dynamiquement les noms runtime exportés par un module source TypeScript. */
+function extractExportedRuntimeNames(filePath: string, content: string): string[] {
+  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true);
+  const names: string[] = [];
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isVariableStatement(stmt) && hasExportModifier(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) names.push(decl.name.text);
+      }
+    } else if (
+      (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) &&
+      hasExportModifier(stmt) &&
+      stmt.name
+    ) {
+      names.push(stmt.name.text);
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const spec of stmt.exportClause.elements) {
+        if (!spec.isTypeOnly) names.push(spec.name.text);
+      }
+    }
+  }
+
+  return names;
+}
+
+function resolveRelativeTsFile(fromFile: string, specifier: string): string | null {
+  const resolvedBase = path.resolve(path.dirname(fromFile), specifier);
+  if (fs.existsSync(`${resolvedBase}.ts`)) return `${resolvedBase}.ts`;
+  const indexCandidate = path.join(resolvedBase, "index.ts");
+  if (fs.existsSync(indexCandidate)) return indexCandidate;
+  return null;
+}
+
+function toPosixRelative(fromDir: string, target: string): string {
+  return path.relative(fromDir, target).split(path.sep).join("/");
+}
+
 describe("@hub/shared modular architecture (#159)", () => {
-  it("preserves exact runtime export parity without missing symbols or internal leaks", () => {
-    expect(_assertTypeCount).toBe(84);
-    const actualExports = Object.keys(shared)
-      .filter((key) => key !== "default" && key !== "__esModule")
-      .sort();
-    expect(actualExports).toEqual([...EXPECTED_RUNTIME_EXPORTS]);
+  it("preserves backwards compatibility for all legacy runtime exports", () => {
+    const actualExports = Object.keys(shared).filter((key) => key !== "default" && key !== "__esModule");
+    expect(actualExports).toEqual(expect.arrayContaining([...REQUIRED_LEGACY_RUNTIME_EXPORTS]));
   });
 
-  it("keeps every source module under 400 lines", () => {
+  it("never leaks internal/* helpers through the public barrel or package exports", () => {
+    const internalFiles = collectTypeScriptFiles(SHARED_INTERNAL_DIR);
+    expect(internalFiles.length).toBeGreaterThan(0);
+
+    const internalExportNames = internalFiles.flatMap((file) =>
+      extractExportedRuntimeNames(file, fs.readFileSync(file, "utf8")),
+    );
+    expect(internalExportNames.length).toBeGreaterThan(0);
+
+    const publicExports = new Set(Object.keys(shared));
+    const leaked = internalExportNames.filter((name) => publicExports.has(name));
+    expect(leaked).toEqual([]);
+
+    const barrelPath = path.join(SHARED_SRC_DIR, "index.ts");
+    const barrelSpecs = extractModuleSpecifiers(barrelPath, fs.readFileSync(barrelPath, "utf8"));
+    const internalReexports = barrelSpecs.filter((spec) => spec.includes("/internal/") || spec.startsWith("./internal"));
+    expect(internalReexports).toEqual([]);
+
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(SHARED_PKG_DIR, "package.json"), "utf8")) as {
+      exports?: Record<string, unknown>;
+    };
+    expect(pkgJson.exports).toBeDefined();
+    expect(Object.keys(pkgJson.exports ?? {})).toEqual(["."]);
+  });
+
+  it("keeps every source module strictly under 400 lines", () => {
     const files = collectTypeScriptFiles(SHARED_SRC_DIR);
     expect(files.length).toBeGreaterThan(1);
 
     const oversized: string[] = [];
     for (const file of files) {
-      const lineCount = fs.readFileSync(file, "utf8").split(/\r?\n/).length;
+      const lineCount = countRealLines(fs.readFileSync(file, "utf8"));
       if (lineCount >= MAX_LINES_PER_MODULE) {
-        oversized.push(`${path.relative(SHARED_SRC_DIR, file)}: ${lineCount} lines`);
+        oversized.push(`${toPosixRelative(SHARED_SRC_DIR, file)}: ${lineCount} lines`);
       }
     }
     expect(oversized).toEqual([]);
@@ -376,13 +471,10 @@ describe("@hub/shared modular architecture (#159)", () => {
     for (const file of files) {
       const content = fs.readFileSync(file, "utf8");
       const deps: string[] = [];
-      for (const spec of extractModuleSpecifiers(content)) {
+      for (const spec of extractModuleSpecifiers(file, content)) {
         if (!spec.startsWith(".")) continue;
-        const resolvedBase = path.resolve(path.dirname(file), spec);
-        const resolved = fs.existsSync(`${resolvedBase}.ts`)
-          ? `${resolvedBase}.ts`
-          : path.join(resolvedBase, "index.ts");
-        deps.push(resolved);
+        const resolved = resolveRelativeTsFile(file, spec);
+        if (resolved) deps.push(resolved);
       }
       graph.set(file, deps);
     }
@@ -396,7 +488,7 @@ describe("@hub/shared modular architecture (#159)", () => {
       for (const dep of graph.get(node) ?? []) {
         if (visiting.has(dep)) {
           const cycleStart = stack.indexOf(dep);
-          const cyclePath = [...stack.slice(cycleStart), dep].map((p) => path.relative(SHARED_SRC_DIR, p));
+          const cyclePath = [...stack.slice(cycleStart), dep].map((p) => toPosixRelative(SHARED_SRC_DIR, p));
           cycles.push(cyclePath.join(" -> "));
           continue;
         }
@@ -417,24 +509,49 @@ describe("@hub/shared modular architecture (#159)", () => {
     expect(cycles).toEqual([]);
   });
 
-  it("has zero dependencies toward apps/bot or apps/web", () => {
+  it("enforces strict dependency allowlist and unidirectional layering (internal <- domain <- schemas <- index)", () => {
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(SHARED_PKG_DIR, "package.json"), "utf8")) as {
+      dependencies?: Record<string, string>;
+    };
+    const allowedExternalDeps = new Set(Object.keys(pkgJson.dependencies ?? {}));
     const files = collectTypeScriptFiles(SHARED_SRC_DIR);
-    const forbidden: string[] = [];
+    const violations: string[] = [];
 
     for (const file of files) {
+      const relFile = toPosixRelative(SHARED_SRC_DIR, file);
       const content = fs.readFileSync(file, "utf8");
-      for (const spec of extractModuleSpecifiers(content)) {
-        if (
-          spec.includes("@hub/bot") ||
-          spec.includes("@hub/web") ||
-          spec.includes("apps/bot") ||
-          spec.includes("apps/web")
-        ) {
-          forbidden.push(`${path.relative(SHARED_SRC_DIR, file)} -> ${spec}`);
+
+      for (const spec of extractModuleSpecifiers(file, content)) {
+        if (!spec.startsWith(".")) {
+          const packageName = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : (spec.split("/")[0] ?? spec);
+          if (!allowedExternalDeps.has(packageName)) {
+            violations.push(`${relFile} -> disallowed external dependency "${spec}"`);
+          }
+          continue;
+        }
+
+        const resolved = resolveRelativeTsFile(file, spec);
+        if (!resolved) {
+          violations.push(`${relFile} -> unresolved relative import "${spec}"`);
+          continue;
+        }
+
+        const relTarget = toPosixRelative(SHARED_SRC_DIR, resolved);
+        if (relTarget.startsWith("..") || path.isAbsolute(relTarget)) {
+          violations.push(`${relFile} -> escapes packages/shared/src via "${spec}"`);
+          continue;
+        }
+
+        if (relFile.startsWith("internal/") && !relTarget.startsWith("internal/")) {
+          violations.push(`${relFile} -> forbidden upward dependency to "${relTarget}"`);
+        } else if (relFile.startsWith("domain/") && (relTarget.startsWith("schemas/") || relTarget === "index.ts")) {
+          violations.push(`${relFile} -> forbidden upward dependency to "${relTarget}"`);
+        } else if (relFile.startsWith("schemas/") && relTarget === "index.ts") {
+          violations.push(`${relFile} -> forbidden barrel self-import "${relTarget}"`);
         }
       }
     }
 
-    expect(forbidden).toEqual([]);
+    expect(violations).toEqual([]);
   });
 });

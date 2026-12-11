@@ -31,7 +31,16 @@ import {
   PlayerIdTypeSchema,
   type PlayerIdType,
 } from "../domain/playerId";
-import { NullableDateInput, NullablePlayerIdLabelInput, NullableSnowflake } from "../internal/schemas";
+import { NullableSnowflake } from "../internal/schemas";
+
+const NullableDateInput = z
+  .union([z.string(), z.null()])
+  .transform((value) => (typeof value === "string" && value.trim().length > 0 ? value.trim() : null))
+  .refine((value) => value === null || !Number.isNaN(Date.parse(value)), "Date invalide (format ISO attendu)");
+
+const NullablePlayerIdLabelInput = z
+  .union([z.string(), z.null()])
+  .transform((value) => (typeof value === "string" && value.trim().length > 0 ? value.trim() : null));
 
 export interface Tournament {
   id: string;

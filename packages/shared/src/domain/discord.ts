@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isPlainObject } from "../internal/helpers";
+import { DISCORD_SNOWFLAKE_REGEX, isPlainObject } from "../internal/helpers";
 import type { ParticipationMode } from "./constants";
 
 export const DISCORD_MODULE_KEYS = [
@@ -296,7 +296,7 @@ export function mergeTournamentDiscordConfig(
 }
 
 // Invitation Discord publique (conservée pour reconnaître les invitations Discord côté UI).
-export const DiscordSnowflakeSchema = z.string().regex(/^\d{17,20}$/, "Identifiant Discord invalide");
+export const DiscordSnowflakeSchema = z.string().regex(DISCORD_SNOWFLAKE_REGEX, "Identifiant Discord invalide");
 
 export const DiscordInviteUrlSchema = z
   .string()
@@ -308,7 +308,7 @@ export const DiscordInviteUrlSchema = z
  * Utilisé pour filtrer les identifiants d'organisation (slugs, UUID) des appels Discord API (SEC-11 / ORG-04).
  */
 export function isDiscordSnowflake(id: string | null | undefined): boolean {
-  return typeof id === "string" && /^\d{17,20}$/.test(id);
+  return typeof id === "string" && DISCORD_SNOWFLAKE_REGEX.test(id);
 }
 
 /**
