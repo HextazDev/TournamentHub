@@ -234,8 +234,8 @@ export class SchedulerService {
 
         for (const row of msg.components) {
           if (!row || !("components" in row)) continue;
-          for (const component of (row as any).components) {
-            if (component?.customId === "btn_checkin" || component?.data?.custom_id === "btn_checkin") {
+          for (const component of row.components) {
+            if ("customId" in component && component.customId === "btn_checkin") {
               return msgId;
             }
           }

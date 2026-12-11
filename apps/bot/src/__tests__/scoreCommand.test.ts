@@ -40,6 +40,7 @@ vi.mock("../services/LifecycleService", () => ({
 
 import { execute as executeScore } from "../commands/score";
 import { ScoreService } from "../services/ScoreService";
+import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
 import { logger } from "../utils/logger";
 
 const ORG_A = "00000000-0000-0000-0000-0000000000a1";
@@ -712,7 +713,7 @@ describe("ScoreService.handleSelectMenu — cloisonnement, showModal sans deferR
       isTextBased: () => true,
       send: vi.fn().mockResolvedValue(undefined),
     };
-    const progressSpy = vi.spyOn(ScoreService, "progressTeams").mockResolvedValue(undefined);
+    const progressSpy = vi.spyOn(PhaseAdvancementService, "progressTeams").mockResolvedValue(undefined);
 
     try {
       const interaction = {

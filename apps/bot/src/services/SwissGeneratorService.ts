@@ -3,6 +3,19 @@ import crypto from "crypto";
 import { LeaderboardService } from "./LeaderboardService";
 import { logger } from "../utils/logger";
 
+/** Ligne `matches` insérée pour une ronde suisse (match joué ou BYE gagné d'office). */
+interface SwissMatchInsert {
+  id: string;
+  phase_id: string;
+  team1_id: string;
+  team2_id: string | null;
+  round_number: number;
+  match_number: number;
+  status: "PENDING" | "BYE";
+  team1_score: number;
+  team2_score: number;
+}
+
 export class SwissGeneratorService {
   /**
    * Generates Round 1 Swiss matches based on seeded teams.
@@ -33,7 +46,7 @@ export class SwissGeneratorService {
       throw new Error(`Des matchs existent déjà pour la phase ${phaseId}.`);
     }
 
-    const matchesToInsert: any[] = [];
+    const matchesToInsert: SwissMatchInsert[] = [];
     let matchCounter = 1;
 
     // Handle odd number of teams -> last team gets a BYE
@@ -61,7 +74,7 @@ export class SwissGeneratorService {
       });
     }
 
-    // Insert the BYE match if any
+    // Insert the BYE match, when there is one
     if (byeTeamId) {
       matchesToInsert.push({
         id: crypto.randomUUID(),
@@ -80,7 +93,9 @@ export class SwissGeneratorService {
     if (insertError) throw insertError;
 
     // Calculate Swiss standings immediately (handles the BYE team getting their point)
-    await LeaderboardService.calculateSwissStandings(phaseId).catch(console.error);
+    await LeaderboardService.calculateSwissStandings(phaseId).catch((err: unknown) => {
+      logger.error(`[SwissGeneratorService] Échec du recalcul du classement suisse (phase ${phaseId}):`, err);
+    });
   }
 
   /**
@@ -144,7 +159,7 @@ export class SwissGeneratorService {
     // 3. Sort teams by their current points / wins descending (highest points first)
     const sortedTeams = [...phaseTeams].sort((a, b) => b.points - a.points || b.wins - a.wins);
 
-    const matchesToInsert: any[] = [];
+    const matchesToInsert: SwissMatchInsert[] = [];
     let matchCounter = 1;
 
     // Check if we need to assign a BYE (odd number of teams)
@@ -229,7 +244,9 @@ export class SwissGeneratorService {
     if (insertError) throw insertError;
 
     // Automatically recalculate Swiss standings to account for new BYE point
-    await LeaderboardService.calculateSwissStandings(phaseId).catch(console.error);
+    await LeaderboardService.calculateSwissStandings(phaseId).catch((err: unknown) => {
+      logger.error(`[SwissGeneratorService] Échec du recalcul du classement suisse (phase ${phaseId}):`, err);
+    });
     return true;
   }
 }

@@ -1,11 +1,10 @@
-import { Client, GatewayIntentBits, Collection, Events } from "discord.js";
+import { Client, GatewayIntentBits, Collection, Events, type AutocompleteInteraction, type ChatInputCommandInteraction } from "discord.js";
 import express from "express";
 import { botEnvironment } from "./config/runtime";
 import { createHealthRouter } from "./routes/HealthRouter";
 import cors from "cors";
 import http from "http";
 import { logger } from "./utils/logger";
-import { sendServerError } from "./utils/serverError";
 import {
   authMiddleware,
   guildPermissionsHandler,
@@ -49,7 +48,14 @@ const PORT = botEnvironment.PORT;
 const DISCORD_TOKEN = botEnvironment.DISCORD_TOKEN;
 
 // Collections pour stocker nos commandes
-const commands = new Collection<string, any>();
+/** Module de commande slash (`commands/*.ts`) : définition, exécution et autocomplétion facultative. */
+interface BotCommand {
+  data: { name: string };
+  execute(interaction: ChatInputCommandInteraction): Promise<unknown>;
+  autocomplete?(interaction: AutocompleteInteraction): Promise<unknown>;
+}
+
+const commands = new Collection<string, BotCommand>();
 commands.set(adminTransferCommand.data.name, adminTransferCommand);
 commands.set(adminSetupCheckinCommand.data.name, adminSetupCheckinCommand);
 commands.set(scoreCommand.data.name, scoreCommand);
@@ -260,7 +266,7 @@ const bootstrap = async () => {
       if (interaction.isStringSelectMenu() && interaction.customId === 'select_match_to_score') {
         try {
           await ScoreService.handleSelectMenu(interaction);
-        } catch (e: any) {
+        } catch (e: unknown) {
           logger.error("SelectMenu Error", e);
         }
         return;
@@ -270,7 +276,7 @@ const bootstrap = async () => {
       if (interaction.isModalSubmit()) {
         try {
           await ScoreService.handleModalSubmit(interaction);
-        } catch (e: any) {
+        } catch (e: unknown) {
           logger.error("Modal Error", e);
         }
         return;
@@ -416,7 +422,7 @@ const bootstrap = async () => {
               });
             }
             return;
-          } catch (err: any) {
+          } catch (err: unknown) {
             logger.error("Check-in interaction error", err);
           }
         }

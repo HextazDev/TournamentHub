@@ -7,10 +7,26 @@ import type { Client } from "discord.js";
 import { applyPresence, hasPresenceFailure, removePresence } from "../services/CaptainPresenceService";
 import { defaultCheckedInOnManualAdd } from "../utils/manualTeamCheckin";
 import { sendServerError } from "../utils/serverError";
+import { UNIQUE_VIOLATION } from "../utils/postgresErrors";
+import { logger } from "../utils/logger";
 
-const UNIQUE_VIOLATION = "23505";
 
 export const teamRouter = Router();
+
+/** Équipe fictive renvoyée par l'insertion (`select()`), dont le capitaine porte un identifiant Discord synthétique. */
+interface InsertedFakeTeam {
+  id: string;
+  captain_discord_id: string | null;
+  [column: string]: unknown;
+}
+
+interface FakeMemberInsert {
+  team_id: string;
+  user_id: string | null;
+  ingame_name: string;
+  friend_code: string;
+  is_captain: boolean;
+}
 
 // SEC-21 : chaque route déclare sa garde de portée (montage ouvert aux TO de tournoi).
 const bodyTournamentScope = requireTournamentScope(tournamentFrom.body("tournament_id"));
@@ -121,8 +137,9 @@ teamRouter.post("/generate-fake", bodyTournamentScope, async (req, res) => {
 
     if (teamsError) throw teamsError;
 
-    const allFakeMembers: any[] = [];
-    teams.forEach((t: any) => {
+    const insertedTeams = (teams ?? []) as InsertedFakeTeam[];
+    const allFakeMembers: FakeMemberInsert[] = [];
+    insertedTeams.forEach((t) => {
       const memberCount = Math.floor(Math.random() * 3) + 4;
       for (let i = 0; i < memberCount; i++) {
         const isCaptain = i === 0;
@@ -137,7 +154,7 @@ teamRouter.post("/generate-fake", bodyTournamentScope, async (req, res) => {
       }
     });
 
-    let insertedMembers: any[] = [];
+    let insertedMembers: { team_id: string }[] = [];
     if (allFakeMembers.length > 0) {
       const { data: mData, error: mError } = await supabase
         .from("team_members")
@@ -145,15 +162,15 @@ teamRouter.post("/generate-fake", bodyTournamentScope, async (req, res) => {
         .select();
 
       if (mError) {
-        console.error("[TeamRouter] Fake members insert error:", mError);
+        logger.error("[TeamRouter] Fake members insert error:", mError);
       } else {
         insertedMembers = mData || [];
       }
     }
 
-    const result = teams.map((t: any) => ({
+    const result = insertedTeams.map((t) => ({
       ...t,
-      team_members: insertedMembers.filter((m: any) => m.team_id === t.id),
+      team_members: insertedMembers.filter((m) => m.team_id === t.id),
     }));
 
     res.status(201).json(result);

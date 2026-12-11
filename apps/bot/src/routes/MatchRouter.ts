@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { supabase } from "../lib/supabase";
-import { ScoreService, type MatchCompletionSource } from "../services/ScoreService";
+import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
+import type { MatchCompletionSource } from "../services/MatchAnnouncementService";
 import { LeaderboardService } from "../services/LeaderboardService";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { getAuthenticatedGuildId, resolveOrganization, verifyMatchOrganization } from "../utils/tenant";
@@ -92,7 +93,7 @@ matchRouter.put("/:id/force-score", requireTournamentScope(tournamentFrom.match(
         })
       : [];
 
-    await ScoreService.progressTeams(updatedMatch, undefined, winnerId, loserId, discordClient, {
+    await PhaseAdvancementService.progressTeams(updatedMatch, undefined, winnerId, loserId, discordClient, {
       expectedGuildId: activeGuildId,
     });
 

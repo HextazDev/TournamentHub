@@ -76,6 +76,7 @@ import type { AdminCheck } from "../middleware/auth";
 import { SchedulerService } from "../services/SchedulerService";
 import { LifecycleService } from "../services/LifecycleService";
 import { ScoreService } from "../services/ScoreService";
+import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
 import { tournamentRouter } from "../routes/TournamentRouter";
 import { playerRouter } from "../routes/PlayerRouter";
 import { callRoute } from "./helpers/route";
@@ -416,7 +417,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
 
   // ─── AUTO-05 : bracket_progression = MANUAL (Elim & Swiss) ───────────────────
 
-  it("AUTO-05: ScoreService.progressTeams bloque le routage bracket SINGLE_ELIM et la ronde suisse suivante en MANUAL sauf manualAdvance=true, mais annonce la fin de la dernière ronde suisse", async () => {
+  it("AUTO-05: PhaseAdvancementService.progressTeams bloque le routage bracket SINGLE_ELIM et la ronde suisse suivante en MANUAL sauf manualAdvance=true, mais annonce la fin de la dernière ronde suisse", async () => {
     // 1. SWISS ronde 1/3 : bloqué sans manualAdvance, généré avec manualAdvance
     db.current = new FakeSupabase({
       tournaments: [
@@ -438,7 +439,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
       ],
     });
 
-    await ScoreService.progressTeams(
+    await PhaseAdvancementService.progressTeams(
       { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED" },
       undefined,
       TEAM_1,
@@ -448,7 +449,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     expect(swissMock.generateNextRound).not.toHaveBeenCalled();
 
     // Avec manualAdvance: true (arbitre), la ronde suivante est générée
-    await ScoreService.progressTeams(
+    await PhaseAdvancementService.progressTeams(
       { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED" },
       undefined,
       TEAM_1,
@@ -463,7 +464,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     db.current.tables.matches = [
       { id: MATCH_A, phase_id: PHASE_A, round_number: 3, status: "COMPLETED" },
     ];
-    await ScoreService.progressTeams(
+    await PhaseAdvancementService.progressTeams(
       { id: MATCH_A, phase_id: PHASE_A, round_number: 3, status: "COMPLETED" },
       { guildId: GUILD_A, send: swissChannelSend } as never,
       TEAM_1,
@@ -496,7 +497,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     const rpcSpy = vi.fn(async () => ({ data: [{ assigned_slot: "team1", match_id: MATCH_NEXT }], error: null }));
     db.current.rpcHandler = rpcSpy;
 
-    await ScoreService.progressTeams(
+    await PhaseAdvancementService.progressTeams(
       { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED", next_match_winner_id: MATCH_NEXT },
       undefined,
       TEAM_1,
@@ -504,7 +505,7 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
     );
     expect(rpcSpy).not.toHaveBeenCalled();
 
-    await ScoreService.progressTeams(
+    await PhaseAdvancementService.progressTeams(
       { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED", next_match_winner_id: MATCH_NEXT },
       undefined,
       TEAM_1,

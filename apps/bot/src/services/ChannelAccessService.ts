@@ -1,10 +1,13 @@
-import { PermissionFlagsBits, type GuildMember, type GuildBasedChannel, type Guild } from "discord.js";
+import { PermissionFlagsBits } from "discord.js";
 import { logger } from "../utils/logger";
 
-export interface ChannelAccessResult {
-  ok: boolean;
-  code?: "CHANNEL_NOT_ACCESSIBLE";
-  error?: string;
+export type ChannelAccessResult =
+  | { ok: true }
+  | { ok: false; code: "CHANNEL_NOT_ACCESSIBLE"; error: string };
+
+export interface MinimalGuildMember {
+  id: string;
+  permissions: { has(permission: bigint | bigint[]): boolean };
 }
 
 export interface MinimalGuildChannel {
@@ -12,12 +15,7 @@ export interface MinimalGuildChannel {
   name: string;
   guild?: { ownerId: string };
   isTextBased(): boolean;
-  permissionsFor(memberOrRole: any): { has(permission: bigint | bigint[]): boolean } | null;
-}
-
-export interface MinimalGuildMember {
-  id: string;
-  permissions: { has(permission: bigint | bigint[]): boolean };
+  permissionsFor(member: MinimalGuildMember): { has(permission: bigint | bigint[]): boolean } | null;
 }
 
 export interface MinimalGuild {
@@ -32,7 +30,7 @@ export interface MinimalGuild {
   };
   members: {
     me?: MinimalGuildMember | null;
-    fetch(options: string | { limit: number }): Promise<any>;
+    fetch(userId: string): Promise<MinimalGuildMember>;
     fetchMe?(): Promise<MinimalGuildMember | null>;
   };
 }

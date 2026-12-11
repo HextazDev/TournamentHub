@@ -2,6 +2,21 @@ import { z } from "zod";
 import { MAX_PHASE_SEEDS, type PhaseType } from "../domain/constants";
 import { GroupPointValueSchema } from "../domain/standings";
 
+/**
+ * Réglages d'une phase (`phases.settings`, jsonb). Les clés connues sont typées ;
+ * les autres sont conservées telles quelles (`GroupPointsSettingsSchema` est en passthrough).
+ */
+export interface PhaseSettings {
+  swiss_rounds_count?: number | null;
+  bracket_reset?: boolean;
+  third_place_match?: boolean;
+  points_win?: number;
+  points_draw?: number;
+  points_loss?: number;
+  points_forfeit?: number;
+  [key: string]: unknown;
+}
+
 export interface Phase {
   id: string;
   tournament_id: string;
@@ -11,7 +26,7 @@ export interface Phase {
   max_groups?: number | null;
   allow_asymmetric_groups?: boolean;
   bracket_size?: number;
-  settings?: Record<string, any>;
+  settings?: PhaseSettings | null;
   discord_channel_id?: string | null;
   created_at: string;
   updated_at: string;

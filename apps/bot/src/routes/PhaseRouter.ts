@@ -4,7 +4,7 @@ import { supabase } from "../lib/supabase";
 import { BracketGeneratorService } from "../services/BracketGeneratorService";
 import { RoundRobinGeneratorService } from "../services/RoundRobinGeneratorService";
 import { LifecycleService } from "../services/LifecycleService";
-import { ScoreService } from "../services/ScoreService";
+import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { getAuthenticatedGuildId, getTournamentScope, verifyPhaseOrganization, verifyTournamentOrganization, resolveOrganization } from "../utils/tenant";
 import { requireTournamentScope, tournamentFrom } from "../middleware/auth";
@@ -214,7 +214,7 @@ phaseRouter.put("/:id", phaseScope, async (req, res) => {
 
     const { name, phase_order, bracket_size, max_groups, settings } = req.body;
 
-    const updatePayload: any = {};
+    const updatePayload: Record<string, unknown> = {};
     if (name !== undefined) updatePayload.name = name;
     if (phase_order !== undefined) updatePayload.phase_order = phase_order;
     if (bracket_size !== undefined) updatePayload.bracket_size = bracket_size;
@@ -281,7 +281,7 @@ phaseRouter.post("/:id/advance", phaseScope, async (req, res) => {
     const activeGuildId = org?.discordEnabled ? org.discordGuildId : null;
     const discordClient = activeGuildId ? req.app.locals.discordClient : undefined;
 
-    const result = await ScoreService.advancePhase(phaseId, {
+    const result = await PhaseAdvancementService.advancePhase(phaseId, {
       expectedGuildId: activeGuildId,
       ...(discordClient ? { discordClient } : {}),
     });

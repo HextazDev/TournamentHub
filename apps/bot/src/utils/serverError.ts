@@ -9,7 +9,7 @@ import { logger } from "./logger";
  */
 export class DomainError extends Error {
   constructor(
-    public readonly status: 400 | 403 | 404 | 409,
+    public readonly status: 400 | 403 | 404 | 409 | 410,
     message: string,
     /** Données structurées pour le client (`code` stable, compteurs), jamais de détail technique. */
     public readonly details: Record<string, string | number> = {},
