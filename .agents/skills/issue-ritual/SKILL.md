@@ -1,7 +1,7 @@
 ---
 name: issue-ritual
-version: "2.0.0"
-description: Rituel d'exécution obligatoire pour Claude Code et Antigravity lors de la résolution de toute issue sur TournamentHub. Comprend le cadrage Git initial, la présentation d'un plan d'implémentation à valider avant de coder, le TDD strict avec Verify RED, la couverture des cas limites via docs/EDGE_CASES.md, la checklist de sécurité multi-tenant, la loi d'airain anti-bandaids, les règles React 19, la vérification des traductions FR/EN (i18n-auditor), le protocole Evidence Before Claims du Makefile, et un bilan final sans commit automatique.
+version: "2.1.0"
+description: Rituel d'exécution obligatoire pour Claude Code et Antigravity lors de la résolution de toute issue sur TournamentHub. Comprend le cadrage Git initial, la présentation d'un plan d'implémentation à valider avant de coder, le TDD strict avec Verify RED, la couverture des cas limites via docs/EDGE_CASES.md, la checklist de sécurité multi-tenant, la loi d'airain anti-bandaids, la discipline anti-legacy et anti-monolithe (budget de taille de fichiers, routeurs fins), les règles React 19, la vérification des traductions FR/EN (i18n-auditor), le protocole Evidence Before Claims du Makefile, et un bilan final sans commit automatique.
 allowed-tools: "Read Write Edit Grep Glob Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git branch:*) Bash(git checkout:*) Bash(gh issue view:*) Bash(gh issue list:*) Bash(gh pr view:*) Bash(make:*) Bash(npm run build:*) Bash(npx vitest:*) Bash(npx tsc:*) Bash(node .agents/skills/i18n-auditor/scripts/check-i18n.mjs:*) Bash(rg:*)"
 metadata:
   no-auto-commit: true
@@ -83,6 +83,8 @@ gh issue view <NUMERO> --json number,title,body,labels
    * Le ticket touche-t-il une route Express, un middleware, une migration (RLS/RPC), l'auth NextAuth, le proxy `/api/bot/[...path]` ou une variable d'environnement ? Si oui, relire la checklist du skill `.agents/skills/security-auditor/SKILL.md` avant de planifier.
 6. **Surface de Traduction (i18n)** :
    * Le ticket ajoute-t-il ou modifie-t-il du texte visible (JSX, toast, modale, embed/bouton/modal Discord, réponse éphémère) ? Si oui, repérer les namespaces existants dans `apps/web/src/i18n/locales/{fr,en}.ts` et `apps/bot/src/i18n/locales/{fr,en}.ts` à réutiliser ou étendre.
+7. **Taille & Santé des Fichiers Cibles (Anti-Monolithe / Anti-Legacy)** :
+   * Vérifier la taille des fichiers touchés. Si un fichier source (hors tests & dictionnaires i18n) approche ou dépasse déjà **400–600 lignes**, prévoir dès la Phase 2 d'extraire la nouvelle logique dans un module, service ou sous-composant dédié plutôt que d'alourdir le monolithe.
 
 ---
 
@@ -141,6 +143,12 @@ Appliquer les modifications dans l'ordre strict des dépendances du monorepo :
   - **Aucune modification de code sans avoir formellement identifié et prouvé la cause racine.**
   - **Interdiction formelle de poser une rustine pour faire taire le compilateur ou masquer une erreur console** : pas de `?.` (optional chaining) sauvage, pas de `try/catch` vide qui étouffe les erreurs en silence, pas de fallback magique (`?? null`) pour masquer un état corrompu.
   - **Interdiction formelle d'utiliser `any`** ou des assertions abusives (`as any`, `as unknown as ...`). Les types doivent provenir de `@hub/shared` ou d'un narrowing Zod explicite.
+
+- **Discipline Anti-Legacy, Modularité & Budget de Taille (Clean Code)** :
+  - **Budget de taille des fichiers source** (hors tests & dictionnaires i18n) : **alerte > 400 lignes**, **extraction obligatoire > 600 lignes**. Interdiction d'empiler une nouvelle fonctionnalité dans un fichier déjà monolithique : isoler un module de domaine, un service ou un sous-composant dédié.
+  - **Routeurs Express fins** : un handler de route reste court (~50–60 lignes max) et se limite à : validation Zod, contrôle auth/tenant (`requireTournamentScope` + `verify*Organization`), délégation à un service métier et réponse HTTP.
+  - **Zéro accumulation legacy** : ne jamais faire coexister de nouvelles props/champs/schémas en double avec un ancien contrat ; dériver la rétrocompatibilité via un adaptateur unique (`toLegacy*`) et supprimer immédiatement tout schéma ou helper devenu mort.
+  - **Règle du Boy Scout bornée** : ne jamais reproduire par mimétisme des `any` ou anti-patterns présents dans un fichier legacy touché (toute interface, prop ou fonction ajoutée/modifiée est 100 % typée et propre). Si une dette préexistante dépasse le périmètre du ticket, isoler le nouveau code et proposer un ticket dédié plutôt que d'alourdir le legacy.
 
 ### 3.1 — Règles de Code & Garde-Fous Techniques :
 
@@ -219,7 +227,7 @@ Le script doit sortir en **exit 0** (parité FR/EN, aucune clé utilisée mais n
 git status
 git diff
 ```
-* **Nettoyage strict** : Aucun `console.log("DEBUG", ...)` résiduel, aucun fichier temporaire, aucun code mort, aucun `any` introduit, et **`docs/EDGE_CASES.md` synchronisé** (nouveaux cas consignés, lignes promues en ✅, cas obsolètes purgés).
+* **Nettoyage strict** : Aucun `console.log("DEBUG", ...)` résiduel, aucun fichier temporaire, aucun code ou schéma mort, aucun `any` introduit, aucune duplication legacy en parallèle d'un nouveau contrat, aucun fichier source empilé au-delà du budget de taille (400–600 lignes sans extraction), et **`docs/EDGE_CASES.md` synchronisé** (nouveaux cas consignés, lignes promues en ✅, cas obsolètes purgés).
 
 ### 5.2 Mini-Rapport de Clôture (5 lignes max)
 Terminer systématiquement par un rapport dense et percutant :
