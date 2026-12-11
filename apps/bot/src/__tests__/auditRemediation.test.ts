@@ -16,7 +16,7 @@ vi.mock("../lib/supabase", () => ({
   },
 }));
 vi.mock("../utils/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
-vi.mock("../services/ScoreService", () => ({ ScoreService: { progressTeams: vi.fn(async () => undefined) } }));
+vi.mock("../services/PhaseAdvancementService", () => ({ PhaseAdvancementService: { progressTeams: vi.fn(async () => undefined) } }));
 vi.mock("../services/LeaderboardService", () => ({ LeaderboardService: { calculateGroupStandings: vi.fn(async () => undefined) } }));
 vi.mock("../utils/tenant", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/tenant")>()),

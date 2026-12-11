@@ -24,11 +24,11 @@ export class LeaderboardService {
    * Uses a per-group mutex to prevent concurrent calculations from overwriting each other.
    */
   public static async calculateGroupStandings(groupId: string): Promise<void> {
-    // Wait for any in-progress calculation for this group, then re-run
+    // Wait for an in-progress calculation for this group, if one exists, then re-run
     const existingLock = groupLocks.get(groupId);
     if (existingLock) {
       await existingLock;
-      // After waiting, re-run to pick up any changes that occurred during the lock
+      // After waiting, re-run to pick up the changes that occurred during the lock
     }
 
     const lockPromise = this.doCalculateGroupStandings(groupId);

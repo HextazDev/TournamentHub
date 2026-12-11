@@ -58,7 +58,7 @@ beforeEach(() => {
 });
 
 describe("admin-setup-checkin (#101 organization_id & SEC-26)", () => {
-  function checkinInteraction(options: { admin?: boolean; roles?: string[] } = {}) {
+  function checkinInteraction(options: { admin?: boolean; roles?: string[]; rawApiMember?: boolean } = {}) {
     const reply = vi.fn(async () => undefined);
     const send = vi.fn(async () => ({ id: "msg-checkin-1" }));
     const interaction = {
@@ -67,9 +67,10 @@ describe("admin-setup-checkin (#101 organization_id & SEC-26)", () => {
       memberPermissions: {
         has: (flag: bigint) => flag === PermissionFlagsBits.Administrator && Boolean(options.admin),
       },
-      member: {
-        roles: { cache: { has: (id: string) => (options.roles ?? []).includes(id) } },
-      },
+      // Membre brut de l'API (serveur hors cache) : `roles` est un tableau d'identifiants, sans `cache`.
+      member: options.rawApiMember
+        ? { roles: options.roles ?? [] }
+        : { roles: { cache: { has: (id: string) => (options.roles ?? []).includes(id) } } },
       channel: { send },
       reply,
     } as unknown as ChatInputCommandInteraction;
@@ -84,6 +85,14 @@ describe("admin-setup-checkin (#101 organization_id & SEC-26)", () => {
     expect(reply).toHaveBeenCalledWith({ content: "checkin.panelDeployed", ephemeral: true });
     expect(db.current?.tables.tournaments?.find((t) => t.id === "t-1")?.checkin_message_id).toBe("msg-checkin-1");
     expect(db.current?.tables.tournaments?.find((t) => t.id === "t-other")?.checkin_message_id).toBeNull();
+  });
+
+  it("#160: reconnaît le rôle TO d'un membre brut de l'API (roles = tableau d'identifiants)", async () => {
+    const { interaction, reply, send } = checkinInteraction({ roles: ["role-to"], rawApiMember: true });
+    await executeCheckin(interaction);
+
+    expect(send).toHaveBeenCalledOnce();
+    expect(reply).toHaveBeenCalledWith({ content: "checkin.panelDeployed", ephemeral: true });
   });
 
   it("SEC-26: refuse la commande même pour un administrateur si l'intégration Discord est désactivée", async () => {

@@ -26,8 +26,8 @@ vi.mock("../lib/supabase", () => ({
   },
 }));
 vi.mock("../utils/logger", () => ({ logger: log }));
-vi.mock("../services/ScoreService", () => ({
-  ScoreService: { progressTeams },
+vi.mock("../services/PhaseAdvancementService", () => ({
+  PhaseAdvancementService: { progressTeams },
 }));
 vi.mock("../services/LeaderboardService", () => ({
   LeaderboardService: { calculateGroupStandings: vi.fn(async () => undefined) },

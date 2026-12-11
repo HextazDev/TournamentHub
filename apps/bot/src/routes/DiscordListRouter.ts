@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { getAuthenticatedGuildId } from "../utils/tenant";
-import { sendServerError } from "../utils/serverError";
-import { ChannelAccessService } from "../services/ChannelAccessService";
+import { DomainError, sendServerError } from "../utils/serverError";
+import { ChannelAccessService, type MinimalGuild, type MinimalGuildMember } from "../services/ChannelAccessService";
 
 /** Sous-ensemble du client Discord lu par les listes (facilite les tests). */
 interface ListedRole {
@@ -9,33 +9,15 @@ interface ListedRole {
   name: string;
   hexColor: string;
 }
-interface ListedChannel {
-  id: string;
-  name: string;
-  isTextBased(): boolean;
-  permissionsFor(memberOrRole: any): { has(permission: bigint | bigint[]): boolean } | null;
-}
 interface ListedMember {
-  id?: string;
-  user?: { id: string; username: string; bot: boolean };
-  displayName?: string;
-  permissions?: { has(permission: bigint | bigint[]): boolean };
+  user?: { id: string; username: string; bot: boolean } | null;
+  displayName: string;
 }
-interface ListedGuild {
-  id?: string;
-  ownerId?: string;
+interface ListedGuild extends Omit<MinimalGuild, "members"> {
   roles: { cache: { values(): IterableIterator<ListedRole> } };
-  channels: {
-    cache: {
-      get?(id: string): ListedChannel | undefined;
-      values(): IterableIterator<ListedChannel>;
-    };
-    fetch?(): Promise<unknown>;
-  };
-  members: {
-    me?: ListedMember | null;
-    fetch(options?: any): Promise<any>;
-    fetchMe?(): Promise<ListedMember | null>;
+  members: MinimalGuild["members"] & {
+    fetch(userId: string): Promise<MinimalGuildMember>;
+    fetch(options: { limit: number }): Promise<{ values(): IterableIterator<ListedMember> }>;
   };
 }
 export interface DiscordListClient {
@@ -60,17 +42,17 @@ const LISTERS: Record<"roles" | "channels" | "members", Lister> = {
     }
     const member = await guild.members.fetch(discordId).catch(() => null);
     if (!member) {
-      const err = new Error("Member not found in guild");
-      (err as any).statusCode = 403;
-      (err as any).code = "NOT_A_MEMBER";
-      throw err;
+      throw new DomainError(403, "Member not found in guild", { code: "NOT_A_MEMBER" });
     }
-    return ChannelAccessService.fetchAccessibleChannels(guild as any, member as any);
+    return ChannelAccessService.fetchAccessibleChannels(guild, member);
   },
   members: async (guild) =>
     [...(await guild.members.fetch({ limit: 1000 })).values()]
-      .filter((member: any) => member.user && !member.user.bot)
-      .map((member: any) => ({ id: member.user.id, username: member.user.username, displayName: member.displayName }))
+      .flatMap((member) =>
+        member.user && !member.user.bot
+          ? [{ id: member.user.id, username: member.user.username, displayName: member.displayName }]
+          : [],
+      )
       .sort((a, b) => a.displayName.localeCompare(b.displayName)),
 };
 
@@ -91,10 +73,8 @@ export function discordListHandlers(client: DiscordListClient) {
 
     try {
       return res.status(200).json(await LISTERS[list](guild, req));
-    } catch (error: any) {
-      if (error?.statusCode === 403) {
-        return res.status(403).json({ error: error.message, code: error.code ?? "NO_RIGHTS" });
-      }
+    } catch (error: unknown) {
+      // Membre absent du serveur ➜ DomainError 403 NOT_A_MEMBER ; toute autre panne reste masquée (SEC-19).
       return sendServerError(res, error, `DiscordList.${list}`);
     }
   };

@@ -3,8 +3,9 @@ import { isSyntheticDiscordId } from "@hub/shared";
 import type { IntegrationEventContext, IntegrationPlugin } from "../IntegrationBus";
 import { RegistrationService } from "../RegistrationService";
 import { LifecycleService } from "../LifecycleService";
+import { TournamentCompletionService } from "../TournamentCompletionService";
 import { SchedulerService } from "../SchedulerService";
-import { ScoreService, type MatchAnnounceRef, type MatchCompletionSource } from "../ScoreService";
+import { MatchAnnouncementService, type MatchAnnounceRef, type MatchCompletionSource } from "../MatchAnnouncementService";
 import { applyPresence } from "../CaptainPresenceService";
 import { supabase } from "../../lib/supabase";
 
@@ -103,7 +104,7 @@ export const discordIntegrationPlugin: IntegrationPlugin = {
     const team1Score = typeof ctx.data?.team1_score === "number" ? ctx.data.team1_score : undefined;
     const team2Score = typeof ctx.data?.team2_score === "number" ? ctx.data.team2_score : undefined;
     const match = readMatchAnnounceRef(ctx.data);
-    await ScoreService.announceMatchCompleted(ctx.matchId, guildId, client, {
+    await MatchAnnouncementService.announceMatchCompleted(ctx.matchId, guildId, client, {
       ...(source ? { source } : {}),
       ...(status ? { status } : {}),
       ...(team1Score !== undefined ? { team1Score } : {}),
@@ -116,7 +117,7 @@ export const discordIntegrationPlugin: IntegrationPlugin = {
     if (!ctx.tournamentId) return;
     const { client, guildId } = requireDiscord(ctx);
     const results = await Promise.allSettled([
-      LifecycleService.announceTournamentCompleted(ctx.tournamentId, guildId, client),
+      TournamentCompletionService.announceTournamentCompleted(ctx.tournamentId, guildId, client),
       LifecycleService.deleteDiscordCategory(ctx.tournamentId, guildId, client),
     ]);
     const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");

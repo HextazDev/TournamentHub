@@ -34,8 +34,9 @@ export async function execute(interaction: ChatInputCommandInteraction) {
   // To verify if they have the TO role we must fetch the member from the guild
   let hasToRole = false;
   if (toRoleId && interaction.member && "roles" in interaction.member) {
-    // interaction.member is GuildMember API
-    hasToRole = (interaction.member as any).roles.cache.has(toRoleId);
+    // GuildMember (serveur en cache) : gestionnaire de rôles ; membre brut de l'API : tableau d'identifiants.
+    const roles = interaction.member.roles;
+    hasToRole = Array.isArray(roles) ? roles.includes(toRoleId) : roles.cache.has(toRoleId);
   }
 
   if (!org?.discordEnabled || (!isSetupAdmin && !hasToRole)) {

@@ -25,8 +25,10 @@ vi.mock("../services/LifecycleService", () => ({
 }));
 
 import { ScoreService } from "../services/ScoreService";
+import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
 import { LeaderboardService } from "../services/LeaderboardService";
 import { LifecycleService } from "../services/LifecycleService";
+import { logger } from "../utils/logger";
 
 const OPP_CAPTAIN = "captain-b";
 
@@ -95,7 +97,7 @@ describe("ScoreService.handleButton - SCR-05 idempotence valider / contester", (
 
   beforeEach(() => {
     vi.clearAllMocks();
-    progressSpy = vi.spyOn(ScoreService, "progressTeams").mockResolvedValue(undefined);
+    progressSpy = vi.spyOn(PhaseAdvancementService, "progressTeams").mockResolvedValue(undefined);
   });
 
   it("SCR-05: validation ➜ COMPLETED, boutons retirés du message d'origine (deferUpdate), une progression", async () => {
@@ -266,7 +268,7 @@ describe("ScoreService.handleButton - SCR-05 idempotence valider / contester", (
   });
 });
 
-describe("ScoreService.progressTeams - SWS-06 ronde suisse déjà générée", () => {
+describe("PhaseAdvancementService.progressTeams - SWS-06 ronde suisse déjà générée", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -289,7 +291,7 @@ describe("ScoreService.progressTeams - SWS-06 ronde suisse déjà générée", (
     const channel = { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) };
     const match = fake.tables.matches?.[0];
 
-    await ScoreService.progressTeams(match, channel as never, "t1", "t2", {});
+    await PhaseAdvancementService.progressTeams(match as never, channel as never, "t1", "t2", {} as never);
 
     expect(fake.writesTo("matches", "insert")).toHaveLength(0);
     expect(channel.send).not.toHaveBeenCalled();
@@ -297,7 +299,33 @@ describe("ScoreService.progressTeams - SWS-06 ronde suisse déjà générée", (
   });
 });
 
-describe("ScoreService.progressTeams - SCR-08 fin de ronde suisse contenant un forfait (#77)", () => {
+describe("PhaseAdvancementService.progressTeams - SWS-07 match suisse sans numéro de ronde", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  it("SWS-07: match suisse sans round_number ➜ classement recalculé mais aucune ronde générée ni annonce, avertissement journalisé", async () => {
+    const fake = new FakeSupabase({
+      phases: [{ id: "phase-s", format: "SWISS", tournament_id: "tour-1", settings: { swiss_rounds_count: 3 } }],
+      tournaments: [{ id: "tour-1", organization_id: "org-1", language: "fr" }],
+      matches: [
+        { id: "orphan", phase_id: "phase-s", round_number: null, team1_id: "t1", team2_id: "t2", status: "COMPLETED" },
+        { id: "other", phase_id: "phase-s", round_number: null, team1_id: "t3", team2_id: "t4", status: "COMPLETED" },
+      ],
+    });
+    db.current = fake;
+    const channel = { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) };
+
+    await PhaseAdvancementService.progressTeams(fake.tables.matches![0]! as never, channel as never, "t1", "t2", {} as never);
+
+    expect(fake.writesTo("matches", "insert")).toHaveLength(0);
+    expect(channel.send).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("sans numéro de ronde"));
+  });
+});
+
+describe("PhaseAdvancementService.progressTeams - SCR-08 fin de ronde suisse contenant un forfait (#77)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
@@ -322,8 +350,8 @@ describe("ScoreService.progressTeams - SCR-08 fin de ronde suisse contenant un f
     const channel = { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) };
     const ffMatch = fake.tables.matches?.[1];
 
-    await ScoreService.progressTeams(ffMatch, channel as never, "t3", "t4", {});
-    await ScoreService.progressTeams(ffMatch, channel as never, "t3", "t4", {});
+    await PhaseAdvancementService.progressTeams(ffMatch as never, channel as never, "t3", "t4", {} as never);
+    await PhaseAdvancementService.progressTeams(ffMatch as never, channel as never, "t3", "t4", {} as never);
 
     const inserts = fake.writesTo("matches", "insert");
     expect(inserts).toHaveLength(1);

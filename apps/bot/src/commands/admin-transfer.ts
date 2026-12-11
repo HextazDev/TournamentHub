@@ -149,7 +149,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
       .fetch(oldCaptainId)
       .catch(() => null);
     if (oldMember) await oldMember.setNickname(null); // Reset
-  } catch (e: any) {
+  } catch {
     renameMessage += `\n${tBot(lang, "transfer.resetNicknameFailed")}`;
   }
 
@@ -158,7 +158,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
       .fetch(newCaptain.id)
       .catch(() => null);
     if (newMember) await newMember.setNickname(teamName);
-  } catch (e: any) {
+  } catch {
     renameMessage += `\n${tBot(lang, "transfer.renameFailed")}`;
   }
 

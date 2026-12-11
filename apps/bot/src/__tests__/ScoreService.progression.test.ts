@@ -30,6 +30,7 @@ vi.mock("../services/LifecycleService", () => ({
 }));
 
 import { ScoreService } from "../services/ScoreService";
+import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
 import { tBot } from "../i18n";
 
 function seedDatabase(matchStatus = "PENDING", matchOverrides: Record<string, unknown> = {}) {
@@ -250,7 +251,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       const match = fake.tables.matches![0]!;
 
       // En cas d'égalité, winnerId et loserId sont null
-      await ScoreService.progressTeams(match, channel as never, null, null);
+      await PhaseAdvancementService.progressTeams(match as never, channel as never, null, null);
 
       // Aucune progression vers match-final
       const finalMatch = fake.tables.matches!.find(m => m.id === "match-final")!;
@@ -280,7 +281,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       const match = fake.tables.matches![0]!;
 
       // Alpha a gagné (team-a), Bravo a perdu (team-b)
-      await ScoreService.progressTeams(match, channel as never, "team-a", "team-b");
+      await PhaseAdvancementService.progressTeams(match as never, channel as never, "team-a", "team-b");
 
       // match-final reçoit le vainqueur (team-a)
       const finalMatch = fake.tables.matches!.find(m => m.id === "match-final")!;
@@ -310,7 +311,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       const match = fake.tables.matches![0]!;
 
       await expect(
-        ScoreService.progressTeams(match, channel as never, "team-a", "team-b"),
+        PhaseAdvancementService.progressTeams(match as never, channel as never, "team-a", "team-b"),
       ).rejects.toMatchObject({ message: "RPC error", code: "PGRST_ERROR" });
 
       // Aucun fallback non atomique : match-final reste intact et aucun UPDATE direct sur matches
@@ -339,7 +340,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       const match = fake.tables.matches![0]!;
 
       // Assigner team-a comme 2e équipe du match final
-      await ScoreService.progressTeams(match, channel as never, "team-a", "team-b");
+      await PhaseAdvancementService.progressTeams(match as never, channel as never, "team-a", "team-b");
 
       // Le match final est maintenant complet : team1_id = team-b, team2_id = team-a
       expect(finalMatch.team1_id).toBe("team-b");
@@ -374,14 +375,14 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       };
 
       const match = fake.tables.matches![0]!;
-      await ScoreService.progressTeams(match, undefined, "team-a", "team-b", client);
+      await PhaseAdvancementService.progressTeams(match as never, undefined, "team-a", "team-b", client as never);
 
       expect(client.channels.fetch).toHaveBeenCalledWith("ch-bracket-1");
       expect(resolvedChannel.send).toHaveBeenCalledWith(expect.stringContaining("NOUVEAU MATCH DE BRACKET"));
 
       // Égalité sans channel explicite ➜ résout le salon de phase et poste l'alerte SCR-06
       resolvedChannel.send.mockClear();
-      await ScoreService.progressTeams(match, undefined, null, null, client);
+      await PhaseAdvancementService.progressTeams(match as never, undefined, null, null, client as never);
       expect(resolvedChannel.send).toHaveBeenCalledWith(expect.stringContaining("MATCH NUL"));
     });
 
@@ -396,7 +397,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       };
 
       await expect(
-        ScoreService.progressTeams(fake.tables.matches![0]!, failingChannel as never, "team-a", "team-b"),
+        PhaseAdvancementService.progressTeams(fake.tables.matches![0]! as never, failingChannel as never, "team-a", "team-b"),
       ).resolves.toBeUndefined();
       expect(finalMatch.team2_id).toBe("team-a");
     });
@@ -415,7 +416,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
         send: vi.fn().mockResolvedValue(undefined),
       };
 
-      await ScoreService.progressTeams(fake.tables.matches![0]!, groupChannel as never, null, null);
+      await PhaseAdvancementService.progressTeams(fake.tables.matches![0]! as never, groupChannel as never, null, null);
       expect(groupChannel.send).not.toHaveBeenCalled();
     });
 
@@ -431,7 +432,7 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
         send: vi.fn().mockResolvedValue(undefined),
       };
 
-      await ScoreService.progressTeams(fake.tables.matches![0]!, channel as never, "team-a", "team-b");
+      await PhaseAdvancementService.progressTeams(fake.tables.matches![0]! as never, channel as never, "team-a", "team-b");
       expect(channel.send).toHaveBeenCalledTimes(1);
       const sent = channel.send.mock.calls[0]?.[0] as string;
       expect(sent).not.toContain("<@000000123456789012>");
