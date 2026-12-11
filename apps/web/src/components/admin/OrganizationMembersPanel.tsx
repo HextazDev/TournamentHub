@@ -9,6 +9,7 @@ import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { botApiFetch } from "@/utils/api";
 import { readApiError } from "@/utils/errors";
 import type { OrganizationMemberRole } from "@hub/shared";
+import { useDateFormatter } from "@/lib/useDateFormatter";
 
 interface Member {
   user_id: string;
@@ -39,6 +40,7 @@ export function OrganizationMembersPanel({
   canManageOwnership: boolean;
 }) {
   const { t, locale } = useTranslation();
+  const formatDate = useDateFormatter(locale);
   const { toast } = useToast();
   const router = useRouter();
 
@@ -295,7 +297,7 @@ export function OrganizationMembersPanel({
             {invites.map((invite) => (
               <li key={invite.id} className="flex items-center justify-between gap-3 text-sm text-slate-300 bg-slate-900/40 border border-slate-700 rounded-lg p-3">
                 <span>
-                  {roleLabel(invite.role)} · {t("orgMembers.expiresAt", { date: new Date(invite.expires_at).toLocaleString(locale) })}
+                  {roleLabel(invite.role)} · {t("orgMembers.expiresAt", { date: formatDate(invite.expires_at, { dateStyle: "short", timeStyle: "short" }) ?? "—" })}
                 </span>
                 <button type="button" disabled={busy} onClick={() => mutate(`${base}/invites/${invite.id}`, { method: "DELETE" }, "orgMembers.inviteRevoked")} className="text-xs font-semibold text-red-300 hover:text-red-200">
                   {t("orgMembers.revoke")}

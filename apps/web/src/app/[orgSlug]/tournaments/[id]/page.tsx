@@ -9,6 +9,7 @@ import { Calendar, Gamepad2, Monitor, Users } from "lucide-react";
 import { formatRoundName, isTournamentRegistrationOpen, readTournamentAutomationSettings } from "@hub/shared";
 import { t } from "@/i18n";
 import { getServerLocale } from "@/i18n/server";
+import { LocalizedDate } from "@/components/ui/LocalizedDate";
 
 export default async function PublicTournamentOverview({
   params,
@@ -321,7 +322,13 @@ export default async function PublicTournamentOverview({
                 <div className="flex flex-col gap-1 bg-slate-800/40 p-3 rounded text-sm text-slate-400 font-mono">
                   <span className="text-xs text-slate-500 uppercase tracking-widest font-sans">{t(locale, "tournaments.tournamentDates")}</span>
                   <span className="text-slate-200">
-                  {tournament.start_at ? new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'fr-FR', { dateStyle: 'short' }).format(new Date(tournament.start_at)) : t(locale, "common.tbd")}
+                  <LocalizedDate
+                    value={tournament.start_at}
+                    locale={locale}
+                    options={{ dateStyle: "short", timeStyle: "short" }}
+                    showTimeZone
+                    fallback={t(locale, "common.tbd")}
+                  />
                 </span>
               </div>
             </div>

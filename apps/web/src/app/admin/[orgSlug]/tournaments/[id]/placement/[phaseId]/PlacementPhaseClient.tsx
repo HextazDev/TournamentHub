@@ -21,6 +21,7 @@ import { useToast } from "@/context/ToastContext";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
+import { LocalizedDate } from "@/components/ui/LocalizedDate";
 
 // Helper for bracket visually formatting the first round
 const BRACKET_PAIRS: Record<number, number[][]> = {
@@ -972,10 +973,11 @@ export function PlacementPhaseClient({
                           {team.name}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-400 text-right">
-                          {new Date(team.created_at).toLocaleString(locale === "en" ? "en-US" : "fr-FR", {
-                            dateStyle: "short",
-                            timeStyle: "medium",
-                          })}
+                          <LocalizedDate
+                            value={team.created_at}
+                            locale={locale}
+                            options={{ dateStyle: "short", timeStyle: "medium" }}
+                          />
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 text-center font-mono">
                           -
