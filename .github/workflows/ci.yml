@@ -81,3 +81,25 @@ jobs:
 
       - name: 🔒 Run RLS & RPC tests
         run: psql -q -v ON_ERROR_STOP=1 -f supabase/tests/rls_access.sql
+
+  validate-db-types:
+    name: Validate Generated Supabase Types (#186)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: 'npm'
+
+      - name: 📦 Install dependencies (Supabase CLI & oxfmt pinned)
+        run: npm ci
+
+      - name: 🗄️ Start a throwaway Supabase database and replay migrations
+        run: npx --no-install supabase db start
+
+      - name: 🧬 Compare generated types with apps/bot/src/lib/database.types.ts
+        run: make db-types-check
