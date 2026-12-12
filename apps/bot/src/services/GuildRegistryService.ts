@@ -1,10 +1,8 @@
-import { PermissionFlagsBits } from "discord.js";
 import type { GuildDirectoryReason } from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import { logger } from "../utils/logger";
-import { resolveAdminReason } from "../utils/adminAccess";
 import { resolveOrganization } from "../utils/tenant";
-import { memberDirectoryReason, readAdminRoles, type AdminRoles, type GuildFetcher, type GuildLike, type MemberLike } from "./GuildAdminRoles";
+import { readAdminRoles, serverAdminReason, type AdminRoles, type GuildFetcher, type GuildLike, type MemberLike } from "./GuildAdminRoles";
 
 export {
   readAdminRoles,
@@ -267,12 +265,7 @@ export class GuildRegistryService {
     const org = await resolveOrganization(guild.id);
     if (!org?.discordEnabled) return false;
 
-    const serverReason = resolveAdminReason({
-      isOwner: guild.ownerId === member.id,
-      hasAdministrator: member.permissions.has(PermissionFlagsBits.Administrator),
-      hasManageGuild: member.permissions.has(PermissionFlagsBits.ManageGuild),
-      hasToRole: !!roles.toRoleId && member.roles.cache.has(roles.toRoleId),
-    });
+    const serverReason = serverAdminReason(guild, member, roles.toRoleId);
 
     let grant: {
       organization_id: string;
@@ -410,12 +403,7 @@ export class GuildRegistryService {
     const now = new Date().toISOString();
     for (const member of members.values()) {
       if (member.user.bot) continue;
-      const serverReason = resolveAdminReason({
-        isOwner: guild.ownerId === member.id,
-        hasAdministrator: member.permissions.has(PermissionFlagsBits.Administrator),
-        hasManageGuild: member.permissions.has(PermissionFlagsBits.ManageGuild),
-        hasToRole: !!roles.toRoleId && member.roles.cache.has(roles.toRoleId),
-      });
+      const serverReason = serverAdminReason(guild, member, roles.toRoleId);
 
       if (serverReason) {
         records.push({

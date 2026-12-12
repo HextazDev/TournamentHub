@@ -34,19 +34,14 @@ export interface AdminRoles {
   tournamentRoles: TournamentToRole[];
 }
 
-/**
- * Motif d'annuaire d'un membre (DISC-08) : motif serveur d'abord (même règle que resolveMemberAccess),
- * sinon TOURNAMENT_TO_ROLE s'il porte le rôle TO d'un tournoi non archivé.
- */
-export function memberDirectoryReason(guild: GuildLike, member: MemberLike, roles: AdminRoles): GuildDirectoryReason | null {
-  const serverReason = resolveAdminReason({
+/** Motif d'accès serveur d'un membre (propriétaire, Administrator, ManageGuild ou rôle TO du serveur), sinon `null`. */
+export function serverAdminReason(guild: GuildLike, member: MemberLike, toRoleId: string | null): GuildDirectoryReason | null {
+  return resolveAdminReason({
     isOwner: guild.ownerId === member.id,
     hasAdministrator: member.permissions.has(PermissionFlagsBits.Administrator),
     hasManageGuild: member.permissions.has(PermissionFlagsBits.ManageGuild),
-    hasToRole: !!roles.toRoleId && member.roles.cache.has(roles.toRoleId),
+    hasToRole: !!toRoleId && member.roles.cache.has(toRoleId),
   });
-  if (serverReason) return serverReason;
-  return roles.tournamentRoles.some((role) => member.roles.cache.has(role.roleId)) ? "TOURNAMENT_TO_ROLE" : null;
 }
 
 export async function readToRoleId(guildId: string): Promise<{ ok: true; toRoleId: string | null } | { ok: false }> {
