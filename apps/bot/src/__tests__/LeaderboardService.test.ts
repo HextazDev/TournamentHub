@@ -22,6 +22,8 @@ type Fixture = {
   failRead?: "groups" | "phases" | "phase_teams" | "matches";
   /** LB-10 : erreur renvoyée par la RPC `update_phase_standings`. */
   rpcError?: Error;
+  /** LB-10 : ligne introuvable (groupe ou phase supprimé entre-temps). */
+  missing?: "groups" | "phases";
 };
 type Update = { team_id: unknown; payload: Row };
 
@@ -47,6 +49,7 @@ function mockGroup(fixture: Fixture): Update[] {
     let statusFilter: unknown[] | null = null;
     const result = () => {
       if (fixture.failRead === table && !payload) return { data: null, error: readError(table) };
+      if (fixture.missing === table) return { data: null, error: null };
       if (table === "groups") return { data: { phase_id: "phase-1" }, error: null };
       if (table === "phases") return { data: { settings: fixture.settings }, error: null };
       if (table === "matches") {
@@ -301,5 +304,75 @@ describe("LeaderboardService — LB-10 (#191) : recalcul fail-closed et écritur
   it("LB-02: JSON settings malformé reste un repli, pas un échec", async () => {
     mockGroup({ settings: "{not json", teams, matches });
     await expect(LeaderboardService.calculateGroupStandings("group-1")).resolves.toBe(STANDINGS_UPDATED);
+  });
+});
+
+describe("LeaderboardService — LB-01 / LB-10 : recalculs concurrents sérialisés", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const teams = ["A", "B", "C"];
+
+  /** Ralentit la lecture des matchs et mesure le nombre maximal de recalculs simultanés. */
+  function trackConcurrentMatchReads(): { max: () => number } {
+    let inFlight = 0;
+    let max = 0;
+    const original = db.from.getMockImplementation();
+    db.from.mockImplementation((table: string) => {
+      const builder = original?.(table) as { then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => Promise<unknown> };
+      if (table !== "matches") return builder;
+      const then = builder.then.bind(builder);
+      builder.then = (resolve, reject) => {
+        inFlight += 1;
+        max = Math.max(max, inFlight);
+        return new Promise<void>((r) => setTimeout(r, 5))
+          .then(() => {
+            inFlight -= 1;
+          })
+          .then(() => then(resolve, reject));
+      };
+      return builder;
+    });
+    return { max: () => max };
+  }
+
+  it("LB-01: 3 recalculs simultanés d'un même groupe s'exécutent l'un après l'autre (aucune écriture périmée)", async () => {
+    mockGroup({ settings: {}, teams, matches });
+    const tracker = trackConcurrentMatchReads();
+    const outcomes = await Promise.all([1, 2, 3].map(() => LeaderboardService.calculateGroupStandings("group-1")));
+    expect(outcomes).toEqual([STANDINGS_UPDATED, STANDINGS_UPDATED, STANDINGS_UPDATED]);
+    expect(tracker.max()).toBe(1);
+    expect(db.rpc).toHaveBeenCalledTimes(3);
+  });
+
+  it("LB-10: 2 recalculs suisses simultanés d'une même phase s'exécutent l'un après l'autre", async () => {
+    mockGroup({ settings: {}, teams, matches });
+    const tracker = trackConcurrentMatchReads();
+    const outcomes = await Promise.all([1, 2].map(() => LeaderboardService.calculateSwissStandings("phase-1")));
+    expect(outcomes).toEqual([STANDINGS_UPDATED, STANDINGS_UPDATED]);
+    expect(tracker.max()).toBe(1);
+  });
+
+  it("LB-01: un recalcul en échec dans la file ne bloque pas le suivant", async () => {
+    const updates = mockGroup({ settings: {}, teams, matches });
+    db.rpc.mockImplementationOnce(() => Promise.resolve({ data: null, error: new Error("rpc down") }));
+    const [first, second] = await Promise.all([
+      LeaderboardService.calculateGroupStandings("group-1"),
+      LeaderboardService.calculateGroupStandings("group-1"),
+    ]);
+    expect(first).toBe(STANDINGS_RECALC_FAILED);
+    expect(second).toBe(STANDINGS_UPDATED);
+    expect(updates).toHaveLength(3);
+  });
+
+  it.each([
+    ["groups", () => LeaderboardService.calculateGroupStandings("group-1")],
+    ["phases", () => LeaderboardService.calculateGroupStandings("group-1")],
+    ["phases", () => LeaderboardService.calculateSwissStandings("phase-1")],
+  ] as const)("LB-10: ligne %s introuvable ➜ STANDINGS_RECALC_FAILED (jamais déclaré à jour), rien d'écrit", async (missing, run) => {
+    mockGroup({ settings: {}, teams, matches, missing });
+    await expect(run()).resolves.toBe(STANDINGS_RECALC_FAILED);
+    expect(db.rpc).not.toHaveBeenCalled();
   });
 });

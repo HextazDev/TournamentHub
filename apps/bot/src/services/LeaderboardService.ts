@@ -12,8 +12,9 @@ import { supabase } from "../lib/supabase";
 import { toJson } from "../lib/json";
 import { logger } from "../utils/logger";
 
-// Mutex map: prevents concurrent calculations for the same group (LB-01)
-const groupLocks: Map<string, Promise<StandingsOutcome>> = new Map();
+// LB-01 / LB-10 : file de recalculs par clé (`group:<id>`, `phase:<id>`). Chaque recalcul attend la fin du
+// précédent avant de lire : un calcul lent ne peut plus écrire après un calcul plus récent.
+const standingsQueues: Map<string, Promise<StandingsOutcome>> = new Map();
 
 interface PhaseTeamRow {
   team_id: string;
@@ -33,29 +34,33 @@ export class LeaderboardService {
    * Recalculates stats for all teams in a specific group and updates the phase_teams table.
    * Uses a per-group mutex to prevent concurrent calculations from overwriting each other.
    */
+  /**
+   * Recalculates stats for all teams in a specific group and updates the phase_teams table.
+   * Les recalculs d'un même groupe sont exécutés l'un après l'autre (LB-01).
+   */
   public static async calculateGroupStandings(groupId: string): Promise<StandingsOutcome> {
-    // Wait for an in-progress calculation for this group, if one exists, then re-run
-    // to pick up the changes that occurred during the lock.
-    const existingLock = groupLocks.get(groupId);
-    if (existingLock) await existingLock;
-
-    const lockPromise = this.runSafely(`group ${groupId}`, () => this.doCalculateGroupStandings(groupId));
-    groupLocks.set(groupId, lockPromise);
-
-    try {
-      return await lockPromise;
-    } finally {
-      // LB-01 : ne libérer que notre propre verrou (un appel arrivé entre-temps a pu poser le sien).
-      if (groupLocks.get(groupId) === lockPromise) groupLocks.delete(groupId);
-    }
+    return this.enqueue(`group:${groupId}`, () => this.runSafely(`group ${groupId}`, () => this.doCalculateGroupStandings(groupId)));
   }
 
   /**
    * Recalculates stats for all teams in a specific SWISS phase and updates the phase_teams table.
-   * Le barème vient de `phase.settings`, BYE compris (SWS-05).
+   * Le barème vient de `phase.settings`, BYE compris (SWS-05). Recalculs d'une même phase sérialisés (LB-10).
    */
   public static async calculateSwissStandings(phaseId: string): Promise<StandingsOutcome> {
-    return this.runSafely(`Swiss phase ${phaseId}`, () => this.doCalculateSwissStandings(phaseId));
+    return this.enqueue(`phase:${phaseId}`, () => this.runSafely(`Swiss phase ${phaseId}`, () => this.doCalculateSwissStandings(phaseId)));
+  }
+
+  /** `run` ne rejette jamais (`runSafely`) : un recalcul en échec ne casse pas la file. */
+  private static async enqueue(key: string, run: () => Promise<StandingsOutcome>): Promise<StandingsOutcome> {
+    const previous = standingsQueues.get(key);
+    const current = previous ? previous.then(run) : run();
+    standingsQueues.set(key, current);
+    try {
+      return await current;
+    } finally {
+      // Ne libérer la clé que si aucun recalcul n'a été mis en file derrière nous.
+      if (standingsQueues.get(key) === current) standingsQueues.delete(key);
+    }
   }
 
   private static async runSafely(scope: string, calculate: () => Promise<void>): Promise<StandingsOutcome> {
@@ -75,13 +80,9 @@ export class LeaderboardService {
       .eq("id", groupId)
       .maybeSingle();
     if (groupError) throw groupError;
-    if (!group) {
-      logger.warn(`[LeaderboardService] Group ${groupId} not found: no standings to update.`);
-      return;
-    }
+    if (!group) throw new Error(`Group ${groupId} not found: standings not recalculated`);
 
     const points = await this.loadPhasePoints(group.phase_id);
-    if (!points) return;
 
     const { data: groupTeams, error: teamsError } = await supabase
       .from("phase_teams")
@@ -104,7 +105,6 @@ export class LeaderboardService {
 
   private static async doCalculateSwissStandings(phaseId: string): Promise<void> {
     const points = await this.loadPhasePoints(phaseId);
-    if (!points) return;
 
     const { data: phaseTeams, error: teamsError } = await supabase
       .from("phase_teams")
@@ -125,20 +125,17 @@ export class LeaderboardService {
   }
 
   /**
-   * Barème de la phase ; `null` si la phase n'existe pas. Une lecture en erreur lève (LB-10) ;
+   * Barème de la phase. Une phase introuvable ou une lecture en erreur lève (LB-10) ;
    * un JSON malformé retombe sur le défaut (LB-02).
    */
-  private static async loadPhasePoints(phaseId: string): Promise<GroupPoints | null> {
+  private static async loadPhasePoints(phaseId: string): Promise<GroupPoints> {
     const { data: phase, error } = await supabase
       .from("phases")
       .select("settings")
       .eq("id", phaseId)
       .maybeSingle();
     if (error) throw error;
-    if (!phase) {
-      logger.warn(`[LeaderboardService] Phase ${phaseId} not found: no standings to update.`);
-      return null;
-    }
+    if (!phase) throw new Error(`Phase ${phaseId} not found: standings not recalculated`);
 
     let rawSettings: unknown = phase.settings;
     if (typeof rawSettings === "string") {

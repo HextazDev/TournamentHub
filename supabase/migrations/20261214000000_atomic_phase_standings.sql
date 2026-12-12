@@ -18,6 +18,7 @@ DECLARE
     'played', 'wins', 'draws', 'losses', 'forfeits', 'score_for', 'score_against', 'differential', 'points'
   ];
   v_count INT;
+  v_locked INT;
   v_updated INT;
 BEGIN
   IF p_standings IS NULL OR jsonb_typeof(p_standings) <> 'array' OR jsonb_array_length(p_standings) = 0 THEN
@@ -48,18 +49,16 @@ BEGIN
   END IF;
 
   -- Cloisonnement : chaque équipe doit déjà appartenir à la phase ; les lignes sont verrouillées jusqu'à la fin.
-  PERFORM 1
-  FROM public.phase_teams AS pt
-  WHERE pt.phase_id = p_phase_id
-    AND pt.team_id IN (SELECT (elem->>'team_id')::UUID FROM jsonb_array_elements(p_standings) AS elem)
-  FOR UPDATE;
-
-  IF (
-    SELECT count(*)
+  WITH locked AS (
+    SELECT 1
     FROM public.phase_teams AS pt
     WHERE pt.phase_id = p_phase_id
       AND pt.team_id IN (SELECT (elem->>'team_id')::UUID FROM jsonb_array_elements(p_standings) AS elem)
-  ) <> v_count THEN
+    FOR UPDATE
+  )
+  SELECT count(*) INTO v_locked FROM locked;
+
+  IF v_locked <> v_count THEN
     RAISE EXCEPTION 'Team not in phase %', p_phase_id USING ERRCODE = 'P0002';
   END IF;
 
