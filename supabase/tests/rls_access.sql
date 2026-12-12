@@ -956,5 +956,96 @@ BEGIN
   END IF;
 END $$;
 
+-- #191 : RPC update_phase_standings (LB-10) : écriture tout ou rien du classement, cloisonnée à la phase
+DO $$
+DECLARE
+  v_tid UUID;
+  v_pid UUID;
+  v_other_pid UUID;
+  v_team_a UUID;
+  v_team_b UUID;
+  v_team_other UUID;
+  v_updated INT;
+BEGIN
+  IF has_function_privilege('anon', 'public.update_phase_standings(uuid,jsonb)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.update_phase_standings(uuid,jsonb)', 'EXECUTE') THEN
+    RAISE EXCEPTION '#191: update_phase_standings exécutable par anon ou authenticated' USING ERRCODE = 'assert_failure';
+  END IF;
+
+  INSERT INTO tournaments (organization_id, name)
+  VALUES ('00000000-0000-0000-0000-000000000011', 'Standings #191')
+  RETURNING id INTO v_tid;
+  INSERT INTO phases (tournament_id, name, phase_order, format) VALUES (v_tid, 'Suisse #191', 1, 'SWISS') RETURNING id INTO v_pid;
+  INSERT INTO phases (tournament_id, name, phase_order, format) VALUES (v_tid, 'Autre #191', 2, 'SWISS') RETURNING id INTO v_other_pid;
+  INSERT INTO teams (tournament_id, name, captain_discord_id) VALUES (v_tid, 'A191', 'cap-191-a') RETURNING id INTO v_team_a;
+  INSERT INTO teams (tournament_id, name, captain_discord_id) VALUES (v_tid, 'B191', 'cap-191-b') RETURNING id INTO v_team_b;
+  INSERT INTO teams (tournament_id, name, captain_discord_id) VALUES (v_tid, 'C191', 'cap-191-c') RETURNING id INTO v_team_other;
+  INSERT INTO phase_teams (phase_id, team_id, seed) VALUES (v_pid, v_team_a, 1), (v_pid, v_team_b, 2), (v_other_pid, v_team_other, 1);
+
+  -- Nominal : toutes les lignes écrites en un appel
+  v_updated := public.update_phase_standings(v_pid, jsonb_build_array(
+    jsonb_build_object('team_id', v_team_a::TEXT, 'played', 1, 'wins', 1, 'draws', 0, 'losses', 0, 'forfeits', 0,
+                       'score_for', 2, 'score_against', 0, 'differential', 2, 'points', 3),
+    jsonb_build_object('team_id', v_team_b::TEXT, 'played', 1, 'wins', 0, 'draws', 0, 'losses', 1, 'forfeits', 0,
+                       'score_for', 0, 'score_against', 2, 'differential', -2, 'points', 0)
+  ));
+  IF v_updated <> 2
+     OR (SELECT points FROM phase_teams WHERE phase_id = v_pid AND team_id = v_team_a) <> 3
+     OR (SELECT differential FROM phase_teams WHERE phase_id = v_pid AND team_id = v_team_b) <> -2 THEN
+    RAISE EXCEPTION '#191 (LB-10): classement nominal mal écrit' USING ERRCODE = 'assert_failure';
+  END IF;
+
+  -- Cloisonnement : une équipe hors de la phase annule tout l'appel (aucune ligne modifiée)
+  BEGIN
+    PERFORM public.update_phase_standings(v_pid, jsonb_build_array(
+      jsonb_build_object('team_id', v_team_a::TEXT, 'played', 9, 'wins', 9, 'draws', 0, 'losses', 0, 'forfeits', 0,
+                         'score_for', 9, 'score_against', 0, 'differential', 9, 'points', 99),
+      jsonb_build_object('team_id', v_team_other::TEXT, 'played', 1, 'wins', 1, 'draws', 0, 'losses', 0, 'forfeits', 0,
+                         'score_for', 1, 'score_against', 0, 'differential', 1, 'points', 3)
+    ));
+    RAISE EXCEPTION '#191 (LB-10): équipe hors phase acceptée' USING ERRCODE = 'assert_failure';
+  EXCEPTION WHEN SQLSTATE 'P0002' THEN
+    NULL;
+  END;
+  IF (SELECT points FROM phase_teams WHERE phase_id = v_pid AND team_id = v_team_a) <> 3
+     OR (SELECT points FROM phase_teams WHERE phase_id = v_other_pid AND team_id = v_team_other) <> 0 THEN
+    RAISE EXCEPTION '#191 (LB-10): écriture partielle après un payload rejeté' USING ERRCODE = 'assert_failure';
+  END IF;
+
+  -- Contrat du payload : doublon, valeur non entière, clé manquante, tableau vide ➜ 22023
+  BEGIN
+    PERFORM public.update_phase_standings(v_pid, jsonb_build_array(
+      jsonb_build_object('team_id', v_team_a::TEXT, 'played', 1, 'wins', 1, 'draws', 0, 'losses', 0, 'forfeits', 0,
+                         'score_for', 2, 'score_against', 0, 'differential', 2, 'points', 3),
+      jsonb_build_object('team_id', v_team_a::TEXT, 'played', 1, 'wins', 1, 'draws', 0, 'losses', 0, 'forfeits', 0,
+                         'score_for', 2, 'score_against', 0, 'differential', 2, 'points', 3)
+    ));
+    RAISE EXCEPTION '#191 (LB-10): équipe en double acceptée' USING ERRCODE = 'assert_failure';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM public.update_phase_standings(v_pid, jsonb_build_array(
+      jsonb_build_object('team_id', v_team_a::TEXT, 'played', 1.5, 'wins', 1, 'draws', 0, 'losses', 0, 'forfeits', 0,
+                         'score_for', 2, 'score_against', 0, 'differential', 2, 'points', 3)
+    ));
+    RAISE EXCEPTION '#191 (LB-10): statistique non entière acceptée' USING ERRCODE = 'assert_failure';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM public.update_phase_standings(v_pid, jsonb_build_array(jsonb_build_object('team_id', v_team_a::TEXT, 'played', 1)));
+    RAISE EXCEPTION '#191 (LB-10): statistiques incomplètes acceptées' USING ERRCODE = 'assert_failure';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    NULL;
+  END;
+  BEGIN
+    PERFORM public.update_phase_standings(v_pid, '[]'::jsonb);
+    RAISE EXCEPTION '#191 (LB-10): classement vide accepté' USING ERRCODE = 'assert_failure';
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    NULL;
+  END;
+END $$;
+
 SELECT 'RLS OK' AS result;
 ROLLBACK;

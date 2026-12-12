@@ -120,6 +120,7 @@ export const fr = {
     drawMatchNotice: "⚠️ **MATCH NUL** pour le Match #{matchNumber}.\nLe système ne peut pas déterminer de vainqueur pour l'auto-routing.\n{toPing} - Une intervention manuelle est requise via le panel web.",
     progressionFailedNotice: "⚠️ **PROGRESSION BLOQUÉE** pour le Match #{matchNumber}.\nLe score est enregistré, mais le passage au tour suivant a échoué.\n{toPing} - Re-forcez le score de ce match depuis le panel web pour relancer la progression.",
     progressionFailedEphemeral: "⚠️ Score validé et enregistré, mais le passage au tour suivant a échoué. Les organisateurs doivent relancer la progression depuis le panel web.",
+    standingsFailedEphemeral: "⚠️ Score validé et enregistré, mais le classement de la poule n'a pas pu être recalculé. L'ancien classement est conservé : un organisateur doit re-forcer le score depuis le panel web.",
     newBracketMatch: "⚔️ **NOUVEAU MATCH DE BRACKET** ⚔️\n👉 L'équipe **{team1}**{cap1} affronte l'équipe **{team2}**{cap2} !\nPréparez-vous.",
     swissRoundGenerated: "🇨🇭 Ronde {round} générée !",
     swissRoundDesc: "Le Round {prevRound} est terminé. Voici les nouveaux affrontements pour le Round {round} :",

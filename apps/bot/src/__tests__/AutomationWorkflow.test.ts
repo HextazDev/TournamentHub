@@ -12,9 +12,10 @@ const tenantMock = vi.hoisted(() => ({
 const swissMock = vi.hoisted(() => ({
   generateNextRound: vi.fn(async () => true),
 }));
+type StandingsOutcomeMock = "STANDINGS_UPDATED" | "STANDINGS_RECALC_FAILED";
 const leaderboardMock = vi.hoisted(() => ({
-  calculateGroupStandings: vi.fn(async () => undefined),
-  calculateSwissStandings: vi.fn(async () => undefined),
+  calculateGroupStandings: vi.fn(async (_groupId: string): Promise<StandingsOutcomeMock> => "STANDINGS_UPDATED"),
+  calculateSwissStandings: vi.fn(async (_phaseId: string): Promise<StandingsOutcomeMock> => "STANDINGS_UPDATED"),
 }));
 const accessMock = vi.hoisted(() => ({
   staffIds: new Set<string>(),
@@ -519,6 +520,33 @@ describe("Moteur d'automatisation granulaire — services et routes (#21)", () =
   });
 
   // ─── AUTO-01, AUTO-02, AUTO-03 & AUTO-06 : TournamentRouter & PlayerRouter ───
+
+  it("LB-10 (#191) / SWS-06: classement suisse non recalculé ➜ aucune ronde générée, BRACKET_PROGRESSION_FAILED ; relance réussie ➜ ronde générée une fois", async () => {
+    db.current = new FakeSupabase({
+      tournaments: [{ id: T_A, organization_id: ORG_A, status: "ACTIVE", automation_settings: AUTOMATION_PRESET_AUTO }],
+      phases: [{ id: PHASE_A, tournament_id: T_A, name: "Suisse", format: "SWISS", settings: { swiss_rounds_count: 3 } }],
+      matches: [{ id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED" }],
+      phase_teams: [{ phase_id: PHASE_A, team_id: TEAM_1, points: 3, wins: 1, draws: 0, played: 1, team: { name: "Alpha" } }],
+    });
+    const match = { id: MATCH_A, phase_id: PHASE_A, round_number: 1, status: "COMPLETED" };
+
+    leaderboardMock.calculateSwissStandings.mockResolvedValueOnce("STANDINGS_RECALC_FAILED");
+    const failed = await PhaseAdvancementService.progressAfterScore(match, undefined, TEAM_1, TEAM_2);
+    expect(failed).toBe("BRACKET_PROGRESSION_FAILED");
+    expect(swissMock.generateNextRound).not.toHaveBeenCalled();
+
+    // Avancement manuel (TO) : l'échec du classement lève, jamais de ronde appariée sur un classement périmé.
+    leaderboardMock.calculateSwissStandings.mockResolvedValueOnce("STANDINGS_RECALC_FAILED");
+    await expect(
+      PhaseAdvancementService.progressTeams(match, undefined, TEAM_1, TEAM_2, undefined, { manualAdvance: true }),
+    ).rejects.toThrow(/standings/i);
+    expect(swissMock.generateNextRound).not.toHaveBeenCalled();
+
+    const retried = await PhaseAdvancementService.progressAfterScore(match, undefined, TEAM_1, TEAM_2);
+    expect(retried).toBe("PROGRESSED");
+    expect(swissMock.generateNextRound).toHaveBeenCalledTimes(1);
+    expect(swissMock.generateNextRound).toHaveBeenCalledWith(PHASE_A, 2);
+  });
 
   it("AUTO-01 / AUTO-03 / SEC-01: PUT /:id/settings persiste automation_settings, vide les dates de check-in en REQUIRED_MANUAL, rejette 400 invalide et 403 cross-guild", async () => {
     db.current = new FakeSupabase({

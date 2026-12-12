@@ -1,3 +1,4 @@
+import { STANDINGS_RECALC_FAILED } from "@hub/shared";
 import { supabase } from "../lib/supabase";
 import crypto from "crypto";
 import { LeaderboardService } from "./LeaderboardService";
@@ -96,9 +97,11 @@ export class SwissGeneratorService {
     if (insertError) throw insertError;
 
     // Calculate Swiss standings immediately (handles the BYE team getting their point)
-    await LeaderboardService.calculateSwissStandings(phaseId).catch((err: unknown) => {
-      logger.error(`[SwissGeneratorService] Échec du recalcul du classement suisse (phase ${phaseId}):`, err);
-    });
+    // LB-10 (#191) : la ronde est déjà insérée ; un recalcul en échec (journalisé avec l'erreur complète par
+    // LeaderboardService) garde l'ancien classement et sera rejoué au prochain score de la phase.
+    if ((await LeaderboardService.calculateSwissStandings(phaseId)) === STANDINGS_RECALC_FAILED) {
+      logger.warn(`[SwissGeneratorService] Ronde créée mais classement suisse non recalculé (phase ${phaseId}).`);
+    }
   }
 
   /**
@@ -247,9 +250,11 @@ export class SwissGeneratorService {
     if (insertError) throw insertError;
 
     // Automatically recalculate Swiss standings to account for new BYE point
-    await LeaderboardService.calculateSwissStandings(phaseId).catch((err: unknown) => {
-      logger.error(`[SwissGeneratorService] Échec du recalcul du classement suisse (phase ${phaseId}):`, err);
-    });
+    // LB-10 (#191) : la ronde est déjà insérée ; un recalcul en échec (journalisé avec l'erreur complète par
+    // LeaderboardService) garde l'ancien classement et sera rejoué au prochain score de la phase.
+    if ((await LeaderboardService.calculateSwissStandings(phaseId)) === STANDINGS_RECALC_FAILED) {
+      logger.warn(`[SwissGeneratorService] Ronde créée mais classement suisse non recalculé (phase ${phaseId}).`);
+    }
     return true;
   }
 }

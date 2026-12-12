@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BRACKET_PROGRESSION_FAILED } from "../domain/constants";
+import { BRACKET_PROGRESSION_FAILED, STANDINGS_RECALC_FAILED } from "../domain/constants";
 
 export interface Match {
   id: string;
@@ -50,14 +50,26 @@ export type ForceScoreInput = z.infer<typeof ForceScoreSchema>;
 /**
  * SCR-07 (#179) : partie de la réponse d'une mutation de score (`force-score`, `report-score`) lue par le web.
  * `progressionWarning` n'est présent que si le score est enregistré mais que la progression du bracket a échoué.
+ * LB-10 (#191) : `standingsWarning` n'est présent que si le score est enregistré mais que le recalcul du classement de poule a échoué.
  */
 export const ScoreMutationResponseSchema = z.object({
   progressionWarning: z.literal(BRACKET_PROGRESSION_FAILED).optional(),
+  standingsWarning: z.literal(STANDINGS_RECALC_FAILED).optional(),
 });
 export type ScoreMutationResponse = z.infer<typeof ScoreMutationResponseSchema>;
 
+// Chaque avertissement est lu seul : une valeur inattendue sur l'un ne masque jamais l'autre.
+const ProgressionWarningSchema = ScoreMutationResponseSchema.pick({ progressionWarning: true });
+const StandingsWarningSchema = ScoreMutationResponseSchema.pick({ standingsWarning: true });
+
 /** Vrai si la réponse (JSON brut) signale un échec de progression ; une réponse illisible n'en signale pas, le score étant déjà accepté. */
 export function hasProgressionWarning(payload: unknown): boolean {
-  const parsed = ScoreMutationResponseSchema.safeParse(payload);
+  const parsed = ProgressionWarningSchema.safeParse(payload);
   return parsed.success && parsed.data.progressionWarning === BRACKET_PROGRESSION_FAILED;
+}
+
+/** Vrai si la réponse (JSON brut) signale un échec du recalcul du classement (LB-10) ; une réponse illisible n'en signale pas. */
+export function hasStandingsWarning(payload: unknown): boolean {
+  const parsed = StandingsWarningSchema.safeParse(payload);
+  return parsed.success && parsed.data.standingsWarning === STANDINGS_RECALC_FAILED;
 }

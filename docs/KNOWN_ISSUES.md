@@ -12,4 +12,3 @@ Bugs **constatés et non encore corrigés**, avec leur impact visible, un contou
 
 | ID | Domaine | Symptôme visible | Contournement | Edge cases | Suivi |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `LB-10` | Classements | Si le recalcul du classement (poule ou Suisse) échoue après un score, l'erreur est seulement journalisée : classement périmé, voire remis à zéro si la lecture des matchs échoue, sans aucun avertissement au TO ni aux joueurs. | Re-forcer le score d'un match de la poule ou de la phase depuis le back-office relance le calcul. | `LB-01`, `LB-06`, `SWS-06` | [#191](https://github.com/HextazDev/TournamentHub/issues/191) |

@@ -94,6 +94,25 @@ export class FakeSupabase {
       }
       return Promise.resolve({ data: null, error: { message: "match not found", code: "404" } });
     }
+    if (fnName === "update_phase_standings") {
+      // LB-10 (#191) : miroir de la RPC SQL, tout ou rien et cloisonné aux équipes de la phase.
+      const failure = this.tableErrors.update_phase_standings;
+      if (failure) return Promise.resolve({ data: null, error: failure });
+      const standings = args.p_standings;
+      if (!Array.isArray(standings) || standings.length === 0) {
+        return Promise.resolve({ data: null, error: { message: "Standings array must be non-empty", code: "22023" } });
+      }
+      const phaseTeams = this.tables.phase_teams ?? [];
+      const targets = standings.map((entry: Row) => phaseTeams.find((pt) => pt.phase_id === args.p_phase_id && pt.team_id === entry.team_id));
+      if (targets.some((t) => !t)) {
+        return Promise.resolve({ data: null, error: { message: "Team not in phase", code: "P0002" } });
+      }
+      standings.forEach((entry: Row, index: number) => {
+        const { team_id: _teamId, ...stats } = entry;
+        Object.assign(targets[index]!, stats);
+      });
+      return Promise.resolve({ data: standings.length, error: null });
+    }
     if (fnName === "replace_team_members") {
       if (this.tableErrors.team_members) {
         return Promise.resolve({ data: null, error: this.tableErrors.team_members });

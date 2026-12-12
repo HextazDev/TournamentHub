@@ -1,6 +1,8 @@
 import type { Client } from "discord.js";
 import {
   BRACKET_PROGRESSION_FAILED,
+  STANDINGS_RECALC_FAILED,
+  STANDINGS_UPDATED,
   canPerform,
   readTournamentAutomationSettings,
   type IntegrationWarning,
@@ -44,10 +46,14 @@ function toProgressMatchRef(match: ReportedMatch): ProgressMatchRef {
   };
 }
 
-/** Résultat des effets d'un match terminé : avertissements d'intégration et, si la progression a échoué (SCR-07), `progressionWarning`. */
+/**
+ * Résultat des effets d'un match terminé : avertissements d'intégration, `progressionWarning` si la progression
+ * a échoué (SCR-07) et `standingsWarning` si le recalcul du classement de poule a échoué (LB-10).
+ */
 interface CompletionEffects {
   integrationWarnings: IntegrationWarning[];
   progressionWarning?: typeof BRACKET_PROGRESSION_FAILED;
+  standingsWarning?: typeof STANDINGS_RECALC_FAILED;
 }
 
 /** Effets communs d'un match terminé : classement de poule, annonce Discord fail-safe puis progression. */
@@ -64,9 +70,9 @@ async function completeMatch(
   const team1Won = team1Score > team2Score;
   const isDraw = team1Score === team2Score;
 
-  if (typeof match.group_id === "string") {
-    await LeaderboardService.calculateGroupStandings(match.group_id);
-  }
+  // LB-10 (#191) : un recalcul en échec garde l'ancien classement ; le score reste validé et l'échec est signalé.
+  const standings =
+    typeof match.group_id === "string" ? await LeaderboardService.calculateGroupStandings(match.group_id) : STANDINGS_UPDATED;
 
   // SEC-26 : la progression reste 100 % en base quand l'intégration Discord est coupée.
   const activeGuildId = await resolveActiveDiscordGuild(organizationId);
@@ -100,9 +106,11 @@ async function completeMatch(
     { expectedGuildId: activeGuildId },
   );
 
-  return progression === BRACKET_PROGRESSION_FAILED
-    ? { integrationWarnings, progressionWarning: BRACKET_PROGRESSION_FAILED }
-    : { integrationWarnings };
+  return {
+    integrationWarnings,
+    ...(progression === BRACKET_PROGRESSION_FAILED ? { progressionWarning: BRACKET_PROGRESSION_FAILED } : {}),
+    ...(standings === STANDINGS_RECALC_FAILED ? { standingsWarning: STANDINGS_RECALC_FAILED } : {}),
+  };
 }
 
 /** POST /api/player/matches/:matchId/report-score : capitaine déclarant / adverse ou staff arbitre (SEC-30). */

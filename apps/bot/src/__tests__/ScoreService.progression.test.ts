@@ -31,6 +31,7 @@ vi.mock("../services/LifecycleService", () => ({
 
 import { ScoreService } from "../services/ScoreService";
 import { PhaseAdvancementService } from "../services/PhaseAdvancementService";
+import { LeaderboardService } from "../services/LeaderboardService";
 import { tBot } from "../i18n";
 import { logger } from "../utils/logger";
 
@@ -609,6 +610,51 @@ describe("ScoreService — Cas limites de scores & progression (SCR-01 à SCR-04
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("match-1"), followUpError);
     });
   });
+
+  describe("LB-10 (#191): recalcul du classement de poule en échec après validation Discord", () => {
+    function groupValidationInteraction() {
+      return {
+        customId: "btn_score_val_match-1_team-b",
+        user: { id: "captain-b" },
+        guildId: "guild-1",
+        deferUpdate: vi.fn().mockResolvedValue(undefined),
+        followUp: vi.fn().mockResolvedValue(undefined),
+        editReply: vi.fn().mockResolvedValue(undefined),
+        message: { embeds: [{ title: "⏳ Score en attente de validation", description: "Alpha 2 - 1 Bravo" }] },
+        channel: { guildId: "guild-1", send: vi.fn().mockResolvedValue(undefined) },
+        client: {},
+      };
+    }
+
+    function seedGroupMatch() {
+      const fake = seedDatabase("WAITING_VALIDATION", {
+        team1_score: 2, team2_score: 1, reported_by_team_id: "team-a",
+        group_id: "group-1", next_match_winner_id: null, next_match_loser_id: null,
+      });
+      fake.tables.phases![0]!.format = "ROUND_ROBIN";
+      return fake;
+    }
+
+    it("LB-10: « Valider » sur un match de poule, recalcul en échec ➜ score COMPLETED et avertissement éphémère au capitaine", async () => {
+      const fake = seedGroupMatch();
+      vi.mocked(LeaderboardService.calculateGroupStandings).mockResolvedValueOnce("STANDINGS_RECALC_FAILED");
+      const interaction = groupValidationInteraction();
+
+      await expect(ScoreService.handleButton(interaction as never)).resolves.toBeUndefined();
+
+      expect(fake.tables.matches![0]!.status).toBe("COMPLETED");
+      expect(LeaderboardService.calculateGroupStandings).toHaveBeenCalledWith("group-1");
+      expect(interaction.followUp).toHaveBeenCalledWith({ content: tBot("fr", "score.standingsFailedEphemeral"), ephemeral: true });
+    });
+
+    it("LB-10: recalcul réussi ➜ aucun avertissement de classement", async () => {
+      seedGroupMatch();
+      vi.mocked(LeaderboardService.calculateGroupStandings).mockResolvedValueOnce("STANDINGS_UPDATED");
+      const interaction = groupValidationInteraction();
+
+      await ScoreService.handleButton(interaction as never);
+
+      expect(interaction.followUp).not.toHaveBeenCalledWith(expect.objectContaining({ content: tBot("fr", "score.standingsFailedEphemeral") }));
+    });
+  });
 });
-
-

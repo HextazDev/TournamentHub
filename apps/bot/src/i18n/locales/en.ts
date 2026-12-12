@@ -122,6 +122,7 @@ export const en: typeof fr = {
     drawMatchNotice: "⚠️ **DRAW MATCH** for Match #{matchNumber}.\nThe system cannot determine a winner for auto-routing.\n{toPing} - Manual intervention required via web panel.",
     progressionFailedNotice: "⚠️ **PROGRESSION BLOCKED** for Match #{matchNumber}.\nThe score is saved, but advancing to the next round failed.\n{toPing} - Re-force this match score from the web panel to retry the progression.",
     progressionFailedEphemeral: "⚠️ Score validated and saved, but advancing to the next round failed. The organizers must retry the progression from the web panel.",
+    standingsFailedEphemeral: "⚠️ Score validated and saved, but the group standings could not be recalculated. The previous standings are kept: an organizer must re-force the score from the web panel.",
     newBracketMatch: "⚔️ **NEW BRACKET MATCH** ⚔️\n👉 Team **{team1}**{cap1} faces Team **{team2}**{cap2}!\nGet ready.",
     swissRoundGenerated: "🇨🇭 Round {round} generated!",
     swissRoundDesc: "Round {prevRound} is completed. Here are the new pairings for Round {round}:",
