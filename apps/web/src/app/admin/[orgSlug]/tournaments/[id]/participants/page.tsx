@@ -36,7 +36,7 @@ export default async function ParticipantsPage({
         <p className="text-slate-400">{t(locale, "adminHeaders.participantsSubtitle")}</p>
       </div>
 
-      <ParticipantsClient 
+      <ParticipantsClient
         tournamentId={tournamentId} 
         guildId={guildId} 
         initialTeams={teams || []} 
