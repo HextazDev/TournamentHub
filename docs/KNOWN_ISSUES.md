@@ -12,4 +12,4 @@ Bugs **constatés et non encore corrigés**, avec leur impact visible, un contou
 
 | ID | Domaine | Symptôme visible | Contournement | Edge cases | Suivi |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `SCR-07` | Scores / Brackets | Si le placement au match suivant échoue après un score validé : erreur 500 côté back-office (`force-score`) et Web (`report-score`) alors que le score est enregistré ; sur Discord, succès affiché et match suivant bloqué en TBD sans alerte. | Re-forcer le score du match depuis le back-office : la progression est rejouée sans doublon. | `SCR-07` | [#179](https://github.com/HextazDev/TournamentHub/issues/179) |
+| `LB-10` | Classements | Si le recalcul du classement (poule ou Suisse) échoue après un score, l'erreur est seulement journalisée : classement périmé, voire remis à zéro si la lecture des matchs échoue, sans aucun avertissement au TO ni aux joueurs. | Re-forcer le score d'un match de la poule ou de la phase depuis le back-office relance le calcul. | `LB-01`, `LB-06`, `SWS-06` | [#191](https://github.com/HextazDev/TournamentHub/issues/191) |

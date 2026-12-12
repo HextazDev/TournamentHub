@@ -141,3 +141,13 @@ export const PublicContactUrlSchema = z
  */
 export const INTERNAL_ERROR_CODE = "INTERNAL_ERROR";
 export type InternalErrorCode = typeof INTERNAL_ERROR_CODE;
+
+/**
+ * SCR-07 (#179) : issue de la progression de bracket exécutée après la persistance d'un score.
+ * `BRACKET_PROGRESSION_FAILED` est renvoyé en avertissement (`progressionWarning`) : le score reste
+ * enregistré et un TO relance la progression en re-forçant le score (RPC idempotente).
+ */
+export const BRACKET_PROGRESSED = "PROGRESSED" as const;
+export const BRACKET_PROGRESSION_FAILED = "BRACKET_PROGRESSION_FAILED" as const;
+export const PROGRESSION_OUTCOMES = [BRACKET_PROGRESSED, BRACKET_PROGRESSION_FAILED] as const;
+export type ProgressionOutcome = (typeof PROGRESSION_OUTCOMES)[number];

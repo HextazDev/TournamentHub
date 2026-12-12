@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   getRequiredTeamSize,
+  hasProgressionWarning,
   PLAYER_IDENTIFIER_MAX_LENGTH,
   TEAM_NAME_MAX_LENGTH,
   toLegacyCheckinMode,
@@ -353,7 +354,13 @@ export function WebPlayerActions({
       if (!res.ok) {
         throw new Error((await readApiError(res)) ?? t("common.unknown"));
       }
-      toast.success(successMessage);
+      // SCR-07 (#179) : score validé mais passage au tour suivant en échec ➜ les TO doivent relancer la progression.
+      const progressionFailed = hasProgressionWarning(await res.json().catch(() => null));
+      if (progressionFailed) {
+        toast.warning(t("playerActions.progressionWarning"));
+      } else {
+        toast.success(successMessage);
+      }
       router.refresh();
     } catch (err: unknown) {
       toast.error(t("feedback.genericError", { message: getErrorMessage(err) ?? t("common.unknown") }));

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BRACKET_PROGRESSION_FAILED } from "../domain/constants";
 
 export interface Match {
   id: string;
@@ -45,3 +46,18 @@ export const ForceScoreSchema = z.object({
   status: z.enum(FORCE_SCORE_STATUSES),
 });
 export type ForceScoreInput = z.infer<typeof ForceScoreSchema>;
+
+/**
+ * SCR-07 (#179) : partie de la réponse d'une mutation de score (`force-score`, `report-score`) lue par le web.
+ * `progressionWarning` n'est présent que si le score est enregistré mais que la progression du bracket a échoué.
+ */
+export const ScoreMutationResponseSchema = z.object({
+  progressionWarning: z.literal(BRACKET_PROGRESSION_FAILED).optional(),
+});
+export type ScoreMutationResponse = z.infer<typeof ScoreMutationResponseSchema>;
+
+/** Vrai si la réponse (JSON brut) signale un échec de progression ; une réponse illisible n'en signale pas, le score étant déjà accepté. */
+export function hasProgressionWarning(payload: unknown): boolean {
+  const parsed = ScoreMutationResponseSchema.safeParse(payload);
+  return parsed.success && parsed.data.progressionWarning === BRACKET_PROGRESSION_FAILED;
+}

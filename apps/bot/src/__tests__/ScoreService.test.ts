@@ -97,7 +97,7 @@ describe("ScoreService.handleButton - SCR-05 idempotence valider / contester", (
 
   beforeEach(() => {
     vi.clearAllMocks();
-    progressSpy = vi.spyOn(PhaseAdvancementService, "progressTeams").mockResolvedValue(undefined);
+    progressSpy = vi.spyOn(PhaseAdvancementService, "progressAfterScore").mockResolvedValue("PROGRESSED");
   });
 
   it("SCR-05: validation ➜ COMPLETED, boutons retirés du message d'origine (deferUpdate), une progression", async () => {
