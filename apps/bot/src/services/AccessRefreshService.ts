@@ -1,5 +1,6 @@
 import { logger } from "../utils/logger";
-import { GuildRegistryService, type GuildFetcher } from "./GuildRegistryService";
+import { GuildRegistryService } from "./GuildRegistryService";
+import type { GuildFetcher } from "./GuildAdminRoles";
 import { invalidateGuildAccess } from "./MemberAccessService";
 import {
   resolveOrganization,

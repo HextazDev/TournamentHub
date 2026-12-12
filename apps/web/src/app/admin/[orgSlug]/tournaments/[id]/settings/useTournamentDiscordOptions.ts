@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { isDiscordSnowflake } from "@hub/shared";
 import { discordListQuery } from "@/lib/accessRules";
+import { readDiscordOptions } from "@/lib/botResponses";
 import type { DiscordOption } from "@/components/admin/DiscordOptionSelect";
 
 export type DiscordOptionsError = "channels" | "roles" | "network";
@@ -52,13 +53,13 @@ export function useTournamentDiscordOptions({
         ]);
         const next: Omit<DiscordOptionsState, "loadedFor"> = { channels: [], roles: [], error: null };
         if (channelsRes.ok) {
-          next.channels = (await channelsRes.json()) as DiscordOption[];
+          next.channels = readDiscordOptions(await channelsRes.json());
         } else {
           console.error("Failed to fetch Discord channels:", await channelsRes.text());
           next.error = "channels";
         }
         if (rolesRes.ok) {
-          next.roles = (await rolesRes.json()) as DiscordOption[];
+          next.roles = readDiscordOptions(await rolesRes.json());
         } else {
           console.error("Failed to fetch Discord roles:", await rolesRes.text());
           next.error = "roles";

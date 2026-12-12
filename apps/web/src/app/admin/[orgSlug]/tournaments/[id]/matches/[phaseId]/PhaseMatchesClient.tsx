@@ -14,6 +14,7 @@ import { AdminBracketView } from "./AdminBracketView";
 import { GroupsView } from "./GroupsView";
 import { MatchEditModal } from "./MatchEditModal";
 import { SwissView } from "./SwissView";
+import { readAdvanceResponse } from "@/lib/botResponses";
 
 interface PhaseMatchesClientProps {
   guildId: string;
@@ -22,12 +23,6 @@ interface PhaseMatchesClientProps {
   phaseTeams: PhaseTeamRow[];
   dbGroups: GroupRow[];
   bracketProgression?: AutomationBracketProgression;
-}
-
-interface AdvanceResponse {
-  advancedCount?: number;
-  nextRoundGenerated?: boolean;
-  nextRound?: number;
 }
 
 export function PhaseMatchesClient({
@@ -63,7 +58,7 @@ export function PhaseMatchesClient({
       if (!res.ok) {
         throw new Error((await readApiError(res)) ?? t("adminMatches.advanceError"));
       }
-      const data = (await res.json()) as AdvanceResponse;
+      const data = readAdvanceResponse(await res.json());
       if (data.nextRoundGenerated && typeof data.nextRound === "number") {
         toast.success(t("adminMatches.advanceSwissSuccess", { round: data.nextRound }));
       } else if ((data.advancedCount ?? 0) > 0) {

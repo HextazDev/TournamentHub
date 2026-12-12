@@ -4,17 +4,6 @@ import { logger } from "../utils/logger";
 import { resolveOrganization } from "../utils/tenant";
 import { readAdminRoles, serverAdminReason, type AdminRoles, type GuildFetcher, type GuildLike, type MemberLike } from "./GuildAdminRoles";
 
-export {
-  readAdminRoles,
-  readToRoleId,
-  readTournamentToRoles,
-  type AdminRoles,
-  type GuildFetcher,
-  type GuildLike,
-  type MemberLike,
-  type TournamentToRole,
-} from "./GuildAdminRoles";
-
 export class GuildRegistryService {
   /**
    * Enregistre (ou rafraîchit) le serveur dans organizations et organization_integrations (DISC-07).
