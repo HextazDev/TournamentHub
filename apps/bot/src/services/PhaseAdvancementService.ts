@@ -1,23 +1,23 @@
-import { type Client, TextChannel, EmbedBuilder } from "discord.js";
+import type { Client, TextChannel } from "discord.js";
 import { supabase } from "../lib/supabase";
 import { LeaderboardService } from "./LeaderboardService";
 import { SwissGeneratorService } from "./SwissGeneratorService";
 import { LifecycleService } from "./LifecycleService";
 import { MatchAnnouncementService, type MatchChannelRef } from "./MatchAnnouncementService";
-import { tBot, getGuildLanguage, getPhaseLanguage } from "../i18n";
 import { logger } from "../utils/logger";
 import {
   BRACKET_PROGRESSED,
   BRACKET_PROGRESSION_FAILED,
   STANDINGS_RECALC_FAILED,
   isFinishedMatchStatus,
-  isSyntheticDiscordId,
   readTournamentAutomationSettings,
   type PhaseSettings,
   type ProgressionOutcome,
 } from "@hub/shared";
 import { resolveActiveDiscordGuild } from "../utils/tenant";
 import { DomainError } from "../utils/serverError";
+import { assignTeamToNextMatch } from "./BracketSlotAssigner";
+import { announceNextSwissRound, announceSwissFinalStandings } from "./SwissRoundAnnouncer";
 
 
 interface ProgressPhaseRow {
@@ -43,11 +43,6 @@ interface ProgressOptions {
   expectedGuildId?: string | null;
   manualAdvance?: boolean;
   preloadedPhase?: ProgressPhaseRow;
-}
-
-function formatBracketCaptainMention(captainId: string | null | undefined): string {
-  if (!captainId || isSyntheticDiscordId(captainId)) return "";
-  return ` (<@${captainId}>)`;
 }
 
 /**
@@ -393,97 +388,14 @@ export class PhaseAdvancementService {
             // Post round announcement and captain pings in the Swiss channel
             const targetChannel = await getTargetChannel();
             if (targetChannel) {
-              const lang = await getPhaseLanguage(targetChannel.guildId, match.phase_id);
-              const unknownTeam = tBot(lang, 'score.unknownTeam');
-              const { data: nextMatches } = await supabase
-                .from("matches")
-                .select(`
-                  id, match_number, status, team1_id, team2_id,
-                  teamA:teams!matches_team1_id_fkey(name, captain_discord_id),
-                  teamB:teams!matches_team2_id_fkey(name, captain_discord_id)
-                `)
-                .eq("phase_id", match.phase_id)
-                .eq("round_number", nextRound);
-
-              if (nextMatches && nextMatches.length > 0) {
-                const embed = new EmbedBuilder()
-                  .setTitle(tBot(lang, 'score.swissRoundGenerated', { round: nextRound }))
-                  .setDescription(tBot(lang, 'score.swissRoundDesc', { prevRound: currentRound, round: nextRound }))
-                  .setColor(0x0099FF);
-
-                const pings: string[] = [];
-                const matchesList: string[] = [];
-                const pushCaptainPing = (captainId: unknown) => {
-                  if (typeof captainId === "string" && captainId && !isSyntheticDiscordId(captainId)) {
-                    pings.push(`<@${captainId}>`);
-                  }
-                };
-
-                nextMatches.forEach(m => {
-                  const tA = Array.isArray(m.teamA) ? m.teamA[0] : m.teamA;
-                  const tB = Array.isArray(m.teamB) ? m.teamB[0] : m.teamB;
-
-                  if (m.status === "BYE") {
-                    const taName = tA?.name || unknownTeam;
-                    matchesList.push(tBot(lang, 'score.swissMatchBye', { number: m.match_number ?? '–', name: taName }));
-                    pushCaptainPing(tA?.captain_discord_id);
-                  } else {
-                    const taName = tA?.name || unknownTeam;
-                    const tbName = tB?.name || unknownTeam;
-                    matchesList.push(tBot(lang, 'score.swissMatchVs', { number: m.match_number ?? '–', name1: taName, name2: tbName }));
-                    pushCaptainPing(tA?.captain_discord_id);
-                    pushCaptainPing(tB?.captain_discord_id);
-                  }
-                });
-
-                embed.addFields({ name: tBot(lang, 'score.swissRoundMatchesField'), value: matchesList.join("\n") });
-
-                await targetChannel.send({
-                  ...(pings.length > 0 ? { content: tBot(lang, 'score.swissCaptainsPing', { pings: pings.join(" "), round: nextRound }) } : {}),
-                  embeds: [embed]
-                }).catch((err: unknown) => {
-                  logger.warn(`[PhaseAdvancementService] Échec d'annonce de la ronde suisse ${nextRound}:`, err);
-                });
-              }
+              await announceNextSwissRound(targetChannel, match.phase_id, currentRound, nextRound);
             }
             return { assignedCount: 0, nextRoundGenerated: true };
           } else {
             // All rounds finished! Announce final Swiss standings even when bracket_progression = MANUAL.
             const targetChannel = await getTargetChannel();
             if (targetChannel) {
-              const lang = await getPhaseLanguage(targetChannel.guildId, match.phase_id);
-              const unknownTeam = tBot(lang, 'score.unknownTeam');
-              const { data: standings } = await supabase
-                .from("phase_teams")
-                .select(`
-                  points, wins, draws, played,
-                  team:teams(name)
-                `)
-                .eq("phase_id", match.phase_id)
-                .order("points", { ascending: false })
-                .order("wins", { ascending: false });
-
-              if (standings && standings.length > 0) {
-                const embed = new EmbedBuilder()
-                  .setTitle(tBot(lang, 'score.swissFinishedTitle'))
-                  .setDescription(tBot(lang, 'score.swissFinishedDesc', { name: phase.name ?? unknownTeam, rounds: maxRounds }))
-                  .setColor(0xFFD700);
-
-                const standingsText = standings.map((s, idx) => {
-                  const t = Array.isArray(s.team) ? s.team[0] : s.team;
-                  const tName = t?.name || unknownTeam;
-                  return tBot(lang, 'score.swissStandingLine', { rank: idx + 1, name: tName, points: s.points, wins: s.wins, played: s.played });
-                }).join("\n");
-
-                embed.addFields({ name: tBot(lang, 'score.swissStandingsField'), value: standingsText });
-
-                await targetChannel.send({
-                  content: tBot(lang, 'score.swissFinishedCongrats'),
-                  embeds: [embed]
-                }).catch((err: unknown) => {
-                  logger.warn(`[PhaseAdvancementService] Échec d'annonce de fin de ronde suisse:`, err);
-                });
-              }
+              await announceSwissFinalStandings(targetChannel, match.phase_id, phase.name ?? null, maxRounds);
             }
           }
         }
@@ -516,68 +428,15 @@ export class PhaseAdvancementService {
 
     let assignedCount = 0;
     if (match.next_match_winner_id) {
-      if (await this.assignTeamToNextMatch(match.next_match_winner_id, winnerId, getTargetChannel)) {
+      if (await assignTeamToNextMatch(match.next_match_winner_id, winnerId, getTargetChannel)) {
         assignedCount += 1;
       }
     }
     if (match.next_match_loser_id) {
-      if (await this.assignTeamToNextMatch(match.next_match_loser_id, loserId, getTargetChannel)) {
+      if (await assignTeamToNextMatch(match.next_match_loser_id, loserId, getTargetChannel)) {
         assignedCount += 1;
       }
     }
     return { assignedCount, nextRoundGenerated: false };
-  }
-
-  private static async assignTeamToNextMatch(
-    targetMatchId: string,
-    teamId: string,
-    getChannel: () => Promise<TextChannel | undefined>,
-  ): Promise<boolean> {
-    // SCR-07 : assignation exclusivement atomique via RPC (aucun fallback lecture/écriture non atomique)
-    const { data: result, error } = await supabase.rpc('assign_team_to_match', {
-      p_target_match_id: targetMatchId,
-      p_team_id: teamId,
-    });
-
-    if (error) {
-      logger.error(`[PhaseAdvancementService] Échec RPC assign_team_to_match (match=${targetMatchId}, team=${teamId}):`, error);
-      throw error;
-    }
-
-    if (!result || result.length === 0) {
-      logger.info(`[PhaseAdvancementService] Team ${teamId} could not be assigned to match ${targetMatchId} (already full or conflict)`);
-      return false;
-    }
-
-    // Check if the match is now fully assigned after our atomic operation
-    const { data: updatedMatch } = await supabase.from("matches").select("team1_id, team2_id").eq("id", targetMatchId).single();
-    if (updatedMatch?.team1_id && updatedMatch?.team2_id) {
-      await this.notifyMatchReady(updatedMatch.team1_id, updatedMatch.team2_id, await getChannel());
-    }
-    return true;
-  }
-
-  private static async notifyMatchReady(team1Id: string, team2Id: string, channel: TextChannel | undefined) {
-    if (!channel) return;
-    const [{ data: ta }, { data: tb }] = await Promise.all([
-      supabase.from("teams").select("captain_discord_id, name, tournament_id").eq("id", team1Id).single(),
-      supabase.from("teams").select("captain_discord_id, name").eq("id", team2Id).single()
-    ]);
-
-    if (ta && tb) {
-      const lang = await getGuildLanguage(channel.guildId, ta.tournament_id);
-      await channel
-        .send(
-          tBot(lang, 'score.newBracketMatch', {
-            team1: ta.name,
-            cap1: formatBracketCaptainMention(ta.captain_discord_id),
-            team2: tb.name,
-            cap2: formatBracketCaptainMention(tb.captain_discord_id),
-          }),
-        )
-        .catch((err: unknown) => {
-          logger.warn(`[PhaseAdvancementService] Échec d'annonce du match prêt (${team1Id} vs ${team2Id}):`, err);
-        });
-    }
   }
 }
