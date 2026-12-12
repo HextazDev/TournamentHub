@@ -61,9 +61,8 @@ export default async function PhaseMatchesPage({
   }
 
   return (
-    <PhaseMatchesClient 
-      tournamentId={tournamentId} 
-      guildId={guildId} 
+    <PhaseMatchesClient
+      guildId={guildId}
       phase={phase} 
       initialMatches={matches || []}
       phaseTeams={ptData || []}

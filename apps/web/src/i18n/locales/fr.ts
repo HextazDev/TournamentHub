@@ -20,6 +20,7 @@ export const fr = {
     bye: "BYE",
     win: "V",
     loss: "D",
+    draw: "N",
     search: "Rechercher...",
     dateNotSet: "Date non définie",
     success: "Succès",

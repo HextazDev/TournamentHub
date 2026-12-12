@@ -22,6 +22,7 @@ export const en: typeof fr = {
     bye: "BYE",
     win: "W",
     loss: "L",
+    draw: "D",
     search: "Search...",
     dateNotSet: "Date not set",
     success: "Success",
