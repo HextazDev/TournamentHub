@@ -5,7 +5,7 @@ import type { MatchCompletionSource } from "../services/MatchAnnouncementService
 import { LeaderboardService } from "../services/LeaderboardService";
 import { IntegrationBus } from "../services/IntegrationBus";
 import { getAuthenticatedGuildId, resolveOrganization, verifyMatchOrganization } from "../utils/tenant";
-import { BRACKET_PROGRESSION_FAILED, ForceScoreSchema } from "@hub/shared";
+import { BRACKET_PROGRESSION_FAILED, ForceScoreSchema, STANDINGS_RECALC_FAILED, STANDINGS_UPDATED } from "@hub/shared";
 import { sendServerError } from "../utils/serverError";
 import { requireTournamentScope, tournamentFrom } from "../middleware/auth";
 
@@ -70,10 +70,11 @@ matchRouter.put("/:id/force-score", requireTournamentScope(tournamentFrom.match(
     }
 
     // Poules : le classement persisté (phase_teams, embeds Discord) suit le score forcé (LB-06).
-    // La Suisse est recalculée par progressTeams.
-    if (updatedMatch.group_id) {
-      await LeaderboardService.calculateGroupStandings(updatedMatch.group_id);
-    }
+    // La Suisse est recalculée par progressTeams. LB-10 (#191) : un recalcul en échec garde l'ancien classement
+    // et devient un avertissement additif, le score restant enregistré.
+    const standings = updatedMatch.group_id
+      ? await LeaderboardService.calculateGroupStandings(updatedMatch.group_id)
+      : STANDINGS_UPDATED;
 
     // DISC-18 (#102) : annoncer d'abord le score arbitré dans le salon de phase/groupe via IntegrationBus (fail-safe).
     const integrationWarnings = org
@@ -104,6 +105,7 @@ matchRouter.put("/:id/force-score", requireTournamentScope(tournamentFrom.match(
       match: updatedMatch,
       integrationWarnings,
       ...(progressionFailed ? { progressionWarning: BRACKET_PROGRESSION_FAILED } : {}),
+      ...(standings === STANDINGS_RECALC_FAILED ? { standingsWarning: STANDINGS_RECALC_FAILED } : {}),
     });
   } catch (error: unknown) {
     sendServerError(res, error, "MatchRouter.forceScore");

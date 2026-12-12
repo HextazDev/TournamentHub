@@ -6,6 +6,7 @@ import {
   formatRoundName,
   getPhaseCompletionState,
   hasProgressionWarning,
+  hasStandingsWarning,
   type AutomationBracketProgression,
 } from "@hub/shared";
 
@@ -102,14 +103,14 @@ export function PhaseMatchesClient({
         body: JSON.stringify(finalData)
       });
       if (!res.ok) throw new Error("API Error");
-      // SCR-07 (#179) : score enregistré mais passage au tour suivant en échec ➜ avertissement, pas un succès.
-      const progressionFailed = hasProgressionWarning(await res.json().catch(() => null));
+      // SCR-07 (#179) / LB-10 (#191) : score enregistré mais progression ou classement en échec ➜ avertissement, pas un succès.
+      const body: unknown = await res.json().catch(() => null);
+      const progressionFailed = hasProgressionWarning(body);
+      const standingsFailed = hasStandingsWarning(body);
       setSelectedMatch(null);
-      if (progressionFailed) {
-        toast.warning(t("adminMatches.progressionWarning"));
-      } else {
-        toast.success(t("adminMatches.updateSuccess"));
-      }
+      if (progressionFailed) toast.warning(t("adminMatches.progressionWarning"));
+      if (standingsFailed) toast.warning(t("adminMatches.standingsWarning"));
+      if (!progressionFailed && !standingsFailed) toast.success(t("adminMatches.updateSuccess"));
       router.refresh();
     } catch (err) {
       console.error(err);

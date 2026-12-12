@@ -899,6 +899,7 @@ export type Database = {
         };
         Returns: undefined;
       };
+      update_phase_standings: { Args: { p_phase_id: string; p_standings: Json }; Returns: number };
     };
     Enums: {
       phase_type: "ROUND_ROBIN" | "SINGLE_ELIM" | "SWISS" | "DOUBLE_ELIM";

@@ -151,3 +151,13 @@ export const BRACKET_PROGRESSED = "PROGRESSED" as const;
 export const BRACKET_PROGRESSION_FAILED = "BRACKET_PROGRESSION_FAILED" as const;
 export const PROGRESSION_OUTCOMES = [BRACKET_PROGRESSED, BRACKET_PROGRESSION_FAILED] as const;
 export type ProgressionOutcome = (typeof PROGRESSION_OUTCOMES)[number];
+
+/**
+ * LB-10 (#191) : issue du recalcul d'un classement (poule ou Suisse) après un score.
+ * `STANDINGS_RECALC_FAILED` est renvoyé en avertissement (`standingsWarning`) : le score reste enregistré,
+ * l'ancien classement est conservé intact (fail-closed) et un TO relance le calcul en re-forçant un score.
+ */
+export const STANDINGS_UPDATED = "STANDINGS_UPDATED" as const;
+export const STANDINGS_RECALC_FAILED = "STANDINGS_RECALC_FAILED" as const;
+export const STANDINGS_OUTCOMES = [STANDINGS_UPDATED, STANDINGS_RECALC_FAILED] as const;
+export type StandingsOutcome = (typeof STANDINGS_OUTCOMES)[number];

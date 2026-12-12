@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { FakeSupabase } from "./helpers/fakeSupabase";
 import { callRoute } from "./helpers/route";
-import { hasProgressionWarning } from "@hub/shared";
+import { hasProgressionWarning, hasStandingsWarning } from "@hub/shared";
 import type { AdminCheck } from "../middleware/auth";
 
 const db = vi.hoisted(() => ({ current: null as FakeSupabase | null }));
@@ -18,6 +18,8 @@ vi.mock("../lib/supabase", () => ({
     // assign_team_to_match (SCR-07) : place l'équipe dans le premier slot libre du match cible.
     rpc: async (name: string, args: Record<string, unknown>) => {
       rpc.calls.push({ name, args });
+      // LB-10 (#191) : le classement s'écrit via la RPC atomique émulée par FakeSupabase.
+      if (name === "update_phase_standings") return db.current?.rpc(name, args);
       if (rpc.fail) return { data: null, error: { message: "RPC error", code: "PGRST_ERROR" } };
       const target = db.current?.tables.matches?.find((m) => m.id === args.p_target_match_id);
       if (!target) return { data: [], error: null };
@@ -101,6 +103,35 @@ describe("PUT /:id/force-score — classement des poules (#51)", () => {
     const teams = fake.tables.phase_teams ?? [];
     expect(teams.find((t) => t.team_id === "A")).toMatchObject({ played: 1, wins: 1, points: 3, differential: 1 });
     expect(teams.find((t) => t.team_id === "B")).toMatchObject({ played: 1, losses: 1, points: 0, differential: -1 });
+  });
+
+  it("LB-10: lecture des équipes du groupe en échec ➜ 200 + standingsWarning, score persisté, classement précédent conservé", async () => {
+    const fake = seedGroupPhase();
+    const before = (fake.tables.phase_teams ?? []).map((t) => ({ ...t }));
+    fake.tableErrors.phase_teams = { code: "XX000", message: "read phase_teams failed" };
+
+    const res = await forceScore(2, 1);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ standingsWarning: "STANDINGS_RECALC_FAILED", match: { id: "match-1", status: "COMPLETED" } });
+    expect(hasStandingsWarning(res.body)).toBe(true);
+    expect(statusOf(fake, "match-1")).toBe("COMPLETED");
+    expect(fake.tables.phase_teams).toEqual(before);
+  });
+
+  it("LB-10: RPC update_phase_standings en échec ➜ 200 + standingsWarning ; re-forcer recalcule sans avertissement", async () => {
+    const fake = seedGroupPhase();
+    fake.tableErrors.update_phase_standings = { code: "XX000", message: "rpc down" };
+
+    const failed = await forceScore(2, 1);
+    expect(failed.status).toBe(200);
+    expect(hasStandingsWarning(failed.body)).toBe(true);
+    expect(fake.tables.phase_teams?.find((t) => t.team_id === "A")).toMatchObject({ points: 0 });
+
+    delete fake.tableErrors.update_phase_standings;
+    const retried = await forceScore(2, 1);
+    expect(retried.body).not.toHaveProperty("standingsWarning");
+    expect(fake.tables.phase_teams?.find((t) => t.team_id === "A")).toMatchObject({ played: 1, points: 3 });
   });
 
   it("SEC: match d'un autre serveur ➜ 403, aucun score ni classement écrit", async () => {

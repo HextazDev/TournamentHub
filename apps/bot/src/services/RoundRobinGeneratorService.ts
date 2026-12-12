@@ -1,6 +1,7 @@
 import {
   RegeneratedGroupRowsSchema,
   SeededPhaseTeamRowsSchema,
+  STANDINGS_RECALC_FAILED,
   type SeededPhaseTeamRow,
 } from "@hub/shared";
 import { supabase } from "../lib/supabase";
@@ -153,9 +154,10 @@ export class RoundRobinGeneratorService {
     // Recalculate standings for all groups (handles BYE wins)
     for (const g of regenerated) {
       if ((teamCountByIndex.get(g.group_index) ?? 0) >= 2) {
-        await LeaderboardService.calculateGroupStandings(g.group_id).catch((e: unknown) =>
-          logger.error(`[RoundRobinGeneratorService] Failed to calculate standings for group ${g.group_id}:`, e),
-        );
+        // LB-10 (#191) : erreur complète déjà journalisée par LeaderboardService ; les groupes restent créés.
+        if ((await LeaderboardService.calculateGroupStandings(g.group_id)) === STANDINGS_RECALC_FAILED) {
+          logger.warn(`[RoundRobinGeneratorService] Groupe ${g.group_id} créé mais classement non recalculé.`);
+        }
       }
     }
   }

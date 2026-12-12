@@ -6,6 +6,9 @@ const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }))
 const progressAfterScore = vi.hoisted(() =>
   vi.fn(async (..._args: unknown[]): Promise<"PROGRESSED" | "BRACKET_PROGRESSION_FAILED"> => "PROGRESSED"),
 );
+const calculateGroupStandings = vi.hoisted(() =>
+  vi.fn<(groupId: string) => Promise<"STANDINGS_UPDATED" | "STANDINGS_RECALC_FAILED">>(async () => "STANDINGS_UPDATED"),
+);
 const removePresence = vi.hoisted(() =>
   vi.fn(async (..._args: unknown[]) => ({ status: "done", nickname: "applied", role: "applied" })),
 );
@@ -32,7 +35,7 @@ vi.mock("../services/PhaseAdvancementService", () => ({
   PhaseAdvancementService: { progressAfterScore },
 }));
 vi.mock("../services/LeaderboardService", () => ({
-  LeaderboardService: { calculateGroupStandings: vi.fn(async () => undefined) },
+  LeaderboardService: { calculateGroupStandings },
 }));
 vi.mock("../services/CaptainPresenceService", () => ({
   removePresence,
@@ -624,6 +627,54 @@ describe("INT-02 / SEC-30 : Cycle de tournoi 100 % Web sans intégration Discord
     });
     expect(ok.status).toBe(200);
     expect(ok.body).not.toHaveProperty("progressionWarning");
+  });
+
+  it("LB-10 (#191): validation capitaine Web d'un match de poule, recalcul du classement en échec ➜ 200 + standingsWarning, match COMPLETED", async () => {
+    db.current!.tables.tournaments![0]!.status = "ACTIVE";
+    db.current!.tables.matches![0]!.group_id = "group-1";
+    calculateGroupStandings.mockResolvedValueOnce("STANDINGS_RECALC_FAILED");
+    await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "cap-1" },
+      body: { team1_score: 2, team2_score: 0 },
+    });
+    const res = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "cap-2" },
+      body: { team1_score: 2, team2_score: 0 },
+    });
+    expect(res.status).toBe(200);
+    expect(calculateGroupStandings).toHaveBeenCalledWith("group-1");
+    expect(res.body).toMatchObject({ standingsWarning: "STANDINGS_RECALC_FAILED" });
+    expect(res.body).not.toHaveProperty("progressionWarning");
+    expect(db.current?.tables.matches?.[0]?.status).toBe("COMPLETED");
+  });
+
+  it("LB-10 (#191): validation staff Web d'un match de poule, recalcul en échec ➜ standingsWarning ; succès ➜ aucun champ ajouté", async () => {
+    db.current!.tables.tournaments![0]!.status = "ACTIVE";
+    db.current!.tables.matches![0]!.group_id = "group-1";
+    db.current!.tables.matches![0]!.status = "CONTESTED";
+    calculateGroupStandings.mockResolvedValueOnce("STANDINGS_RECALC_FAILED");
+    const res = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "u-owner" },
+      body: { team1_score: 3, team2_score: 0 },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ standingsWarning: "STANDINGS_RECALC_FAILED" });
+
+    db.current!.tables.matches![0]!.status = "CONTESTED";
+    const ok = await callRoute(playerRouter, {
+      method: "POST",
+      path: `/matches/${MATCH_1}/report-score`,
+      headers: { "x-discord-user-id": "u-owner" },
+      body: { team1_score: 3, team2_score: 0 },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body).not.toHaveProperty("standingsWarning");
   });
 
   it("SEC-02 / SEC-30: flux de score complet avec validation adverse, atomicité et contrôle tournoi ACTIVE", async () => {

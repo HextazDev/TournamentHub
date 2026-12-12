@@ -9,6 +9,7 @@ import { logger } from "../utils/logger";
 import {
   BRACKET_PROGRESSED,
   BRACKET_PROGRESSION_FAILED,
+  STANDINGS_RECALC_FAILED,
   isFinishedMatchStatus,
   isSyntheticDiscordId,
   readTournamentAutomationSettings,
@@ -340,10 +341,13 @@ export class PhaseAdvancementService {
 
     // 0. Handle Swiss format auto-progression
     if (match.phase_id && phase && phase.format === "SWISS") {
-      // Recalculate Swiss standings to make sure they are up-to-date
-      await LeaderboardService.calculateSwissStandings(match.phase_id).catch((err: unknown) => {
-        logger.error(`[PhaseAdvancementService] Échec du recalcul du classement suisse (phase ${match.phase_id}):`, err);
-      });
+      // Recalculate Swiss standings to make sure they are up-to-date.
+      // LB-10 (#191) : jamais de ronde appariée sur un classement périmé. L'échec (déjà journalisé) lève : après un
+      // score, progressAfterScore le transforme en BRACKET_PROGRESSION_FAILED (alerte TO, relance idempotente SWS-06).
+      const standings = await LeaderboardService.calculateSwissStandings(match.phase_id);
+      if (standings === STANDINGS_RECALC_FAILED) {
+        throw new Error(`Swiss standings recalculation failed for phase ${match.phase_id}: next round not generated`);
+      }
 
       // SWS-07 : un match suisse porte toujours sa ronde ; sans elle, la ronde ne peut être ni close ni suivie.
       const currentRound = match.round_number;

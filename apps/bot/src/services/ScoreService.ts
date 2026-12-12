@@ -21,6 +21,7 @@ import { logger } from "../utils/logger";
 import {
   BRACKET_PROGRESSED,
   BRACKET_PROGRESSION_FAILED,
+  STANDINGS_RECALC_FAILED,
   readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   renderAnnouncementTemplate,
@@ -454,11 +455,16 @@ export class ScoreService {
         });
       }
 
-      // Leaderboard calculation for group matches
+      // Leaderboard calculation for group matches.
+      // LB-10 (#191) : un recalcul en échec garde l'ancien classement (journalisé par LeaderboardService) ;
+      // le score reste validé et le capitaine est averti en éphémère (best-effort, comme SCR-07).
       if (match.group_id) {
-        LeaderboardService.calculateGroupStandings(match.group_id).catch((err: unknown) => {
-          logger.error(`[ScoreService] Échec du recalcul du classement du groupe ${match.group_id}:`, err);
-        });
+        const standings = await LeaderboardService.calculateGroupStandings(match.group_id);
+        if (standings === STANDINGS_RECALC_FAILED) {
+          await interaction.followUp({ content: tBot(lang, "score.standingsFailedEphemeral"), ephemeral: true }).catch((err: unknown) => {
+            logger.warn(`[ScoreService] Échec de l'avertissement éphémère de classement non recalculé pour le match ${matchId}:`, err);
+          });
+        }
       }
 
       await IntegrationBus.emit("onMatchCompleted", {
