@@ -12,3 +12,5 @@ Bugs **constatés et non encore corrigés**, avec leur impact visible, un contou
 
 | ID | Domaine | Symptôme visible | Contournement | Edge cases | Suivi |
 | :--- | :--- | :--- | :--- | :--- | :--- |
+| `KI-01` | Web public (Realtime) | Sur la page publique Matches d'un tournoi, des matchs d'autres tournois publics apparaissent en direct dès qu'ils changent ; sur Stages, chaque recalcul de classement d'un autre tournoi recharge la page. | Recharger la page (F5) : la liste revient à ce seul tournoi. | — | [#195](https://github.com/HextazDev/TournamentHub/issues/195) |
+| `KI-02` | Web (authentification) | Le jeton OAuth Discord de l'utilisateur connecté est lisible par le navigateur (`/api/auth/session`). Pas de symptôme visible, mais un XSS pourrait le récupérer. | Aucun côté utilisateur. | `SEC` | [#196](https://github.com/HextazDev/TournamentHub/issues/196) |
