@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getManagedTournament } from "@/lib/viewer";
 import { notFound } from "next/navigation";
 import { PlacementPhaseClient } from "./PlacementPhaseClient";
+import type { PlacementPhaseTeam } from "./placementTypes";
 import { cookies } from "next/headers";
 import { t } from "@/i18n";
 import { Locale } from "@/i18n/types";
@@ -46,9 +47,11 @@ export default async function PlacementPhasePage({
   // 3. Fetch existing assignments (seeds)
   const { data: phaseTeams } = await supabaseAdmin
     .from("phase_teams")
-    .select("team_id, seed, teams(*)")
+    .select("team_id, seed, teams(id, name, created_at)")
     .eq("phase_id", phaseId)
-    .order("seed", { ascending: true });
+    .order("seed", { ascending: true })
+    // Jointure many-to-one : PostgREST renvoie un objet (le client non typé l'infère en tableau).
+    .overrideTypes<PlacementPhaseTeam[], { merge: false }>();
 
   return (
     <div className="min-h-[calc(100vh-2rem)] flex flex-col p-6 md:p-8">
@@ -62,9 +65,8 @@ export default async function PlacementPhasePage({
         
       </header>
 
-      <PlacementPhaseClient 
-        tournamentId={tournamentId} 
-        guildId={guildId} 
+      <PlacementPhaseClient
+        guildId={guildId}
         phase={phase} 
         availableTeams={teams || []} 
         initialPhaseTeams={phaseTeams || []}
