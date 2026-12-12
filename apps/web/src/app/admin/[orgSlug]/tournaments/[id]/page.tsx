@@ -196,7 +196,7 @@ export default async function TournamentDashboard({ params }: { params: Promise<
                   <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-800 text-slate-300">
                     {!phase.matches || phase.matches.length === 0 
                       ? t(locale, "tournaments.statusDraft") 
-                      : phase.matches.every((m: any) => m.status === 'COMPLETED') 
+                      : phase.matches.every((m: { status: string }) => m.status === 'COMPLETED') 
                         ? t(locale, "tournaments.statusCompleted") 
                         : t(locale, "tournaments.statusActive")}
                   </span>

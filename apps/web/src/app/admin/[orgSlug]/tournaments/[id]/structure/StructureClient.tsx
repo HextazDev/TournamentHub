@@ -1,5 +1,6 @@
 "use client";
 
+import type { PhaseSummary } from "@/types/tournament";
 import { useState } from "react";
 import { botApiFetch } from '@/utils/api';
 import { useRouter } from "next/navigation";
@@ -18,7 +19,7 @@ export function StructureClient({
 }: {
   tournamentId: string;
   guildId: string;
-  initialPhases: any[]
+  initialPhases: PhaseSummary[]
 }) {
   const router = useRouter();
   const { toast } = useToast();

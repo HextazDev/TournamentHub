@@ -10,14 +10,14 @@ vi.mock("../utils/logger", () => ({
 import { supabase } from "../lib/supabase";
 import { logger } from "../utils/logger";
 import { resolveAdminReason } from "../utils/adminAccess";
+import { GuildRegistryService } from "../services/GuildRegistryService";
 import {
-  GuildRegistryService,
   readAdminRoles,
   type AdminRoles,
   type GuildLike,
   type MemberLike,
   type TournamentToRole,
-} from "../services/GuildRegistryService";
+} from "../services/GuildAdminRoles";
 
 type Result = { data: unknown; error: { code?: string; message: string } | null };
 type Call = { table: string; op: string; payload?: unknown; filters: [string, string, unknown][] };

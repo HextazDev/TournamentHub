@@ -2,66 +2,38 @@
 
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { botApiFetch } from '@/utils/api';
 import { CheckinTimeManager } from "./CheckinTimeManager";
 import { CompetitiveMetadataFields } from "@/components/admin/CompetitiveMetadataFields";
-
-import { toDateTimeLocalValue } from "@/lib/dateFormat";
-import { Save, CalendarDays, RefreshCw, MessageSquare, Shield, AlertTriangle, Gamepad2 } from "lucide-react";
-import { useState, useEffect, useMemo } from "react";
+import { Save, CalendarDays, RefreshCw, MessageSquare, Gamepad2 } from "lucide-react";
+import { useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslation } from "@/i18n/LanguageContext";
+import type { TranslationKey } from "@/i18n/types";
 import { getErrorMessage, readApiError } from "@/utils/errors";
-import { discordListQuery } from "@/lib/accessRules";
+import { toCompetitiveMetadataPayload } from "@/lib/competitiveMetadataForm";
 import {
-  competitiveMetadataBaseShape,
-  defaultCompetitiveMetadataValues,
-  toCompetitiveMetadataPayload,
-  validateCompetitiveMetadata,
-  type CompetitiveMetadataFormValues,
-} from "@/lib/competitiveMetadataForm";
-import {
-  DISCORD_TEMPLATE_MAX_LENGTH,
   isDiscordSnowflake,
-  readTournamentAutomationSettings,
   readTournamentDiscordConfig,
   resolveEffectiveDiscordModalMode,
   toLegacyCheckinMode,
-  TournamentAutomationSettingsSchema,
   type DiscordModuleKey,
-  type DiscordModulesConfig,
   type DiscordRegistrationModalMode,
   type DiscordTemplateKey,
   type Tournament,
-  type TournamentAutomationSettings,
 } from "@hub/shared";
 import { AutomationSettingsSection } from "@/components/admin/AutomationSettingsSection";
-import {
-  DiscordModularSettings,
-  type DiscordTemplatesFormState,
-} from "@/components/admin/DiscordModularSettings";
-import { findOversizedTemplateKeys } from "@/lib/discordModularForm";
+import { DiscordModularSettings } from "@/components/admin/DiscordModularSettings";
+import type { DiscordOption } from "@/components/admin/DiscordOptionSelect";
+import { buildSettingsSchema, settingsDefaultValues, type SettingsFormValues } from "./settingsForm";
+import { TournamentDatesSection } from "./TournamentDatesSection";
+import { TournamentDiscordFields } from "./TournamentDiscordFields";
+import { useTournamentDiscordOptions, type DiscordOptionsError } from "./useTournamentDiscordOptions";
 
-interface DiscordOption {
-  id: string;
-  name: string;
-}
-
-type SettingsFormValues = CompetitiveMetadataFormValues & {
-  automation_settings: TournamentAutomationSettings;
-  start_at: string;
-  checkin_start_at: string;
-  checkin_end_at: string;
-  discord_registration_channel_id: string;
-  discord_announcement_channel_id: string;
-  discord_checkin_channel_id: string;
-  discord_captain_role_id: string;
-  discord_to_role_id: string;
-  discord_modules: DiscordModulesConfig;
-  discord_templates: DiscordTemplatesFormState;
-  discord_registration_modal_mode: DiscordRegistrationModalMode;
-  language: string;
+const DISCORD_ERROR_KEYS: Record<DiscordOptionsError, TranslationKey> = {
+  channels: "adminSettingsPage.loadChannelsError",
+  roles: "adminSettingsPage.loadRolesError",
+  network: "adminSettingsPage.discordDataError",
 };
 
 interface SettingsClientProps {
@@ -89,103 +61,17 @@ export function SettingsClient({
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState<{type: 'success' | 'error', text: string} | null>(null);
 
-  const [channels, setChannels] = useState<DiscordOption[]>(initialChannels);
-  const [roles, setRoles] = useState<DiscordOption[]>(initialRoles);
-  const [isLoadingDiscord, setIsLoadingDiscord] = useState(discordEnabled);
-  const [discordError, setDiscordError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const fetchDiscordData = async () => {
-      const targetGuildId = discordGuildId || (isDiscordSnowflake(guildId) ? guildId : null);
-      if (!discordEnabled || !targetGuildId || !isDiscordSnowflake(targetGuildId)) {
-        setIsLoadingDiscord(false);
-        return;
-      }
-      try {
-        const [channelsRes, rolesRes] = await Promise.all([
-          fetch(`/api/bot/discord/channels?${discordListQuery(targetGuildId, tournament.id)}`),
-          fetch(`/api/bot/discord/roles?${discordListQuery(targetGuildId, tournament.id)}`)
-        ]);
-
-        if (channelsRes.ok) {
-          const channelsData = await channelsRes.json();
-          setChannels(channelsData);
-        } else {
-          const errText = await channelsRes.text();
-          console.error("Failed to fetch Discord channels:", errText);
-          setDiscordError(t("adminSettingsPage.loadChannelsError"));
-        }
-
-        if (rolesRes.ok) {
-          const rolesData = await rolesRes.json();
-          setRoles(rolesData);
-        } else {
-          const errText = await rolesRes.text();
-          console.error("Failed to fetch Discord roles:", errText);
-          setDiscordError(t("adminSettingsPage.loadRolesError"));
-        }
-      } catch (e) {
-        console.error("Failed to fetch Discord data", e);
-        setDiscordError(t("adminSettingsPage.discordDataError"));
-      } finally {
-        setIsLoadingDiscord(false);
-      }
-    };
-
-    fetchDiscordData();
-  // Ne dépend que du serveur : la session NextAuth est relue à chaque retour sur l'onglet, et la relancer
-  // ici rechargeait la base par-dessus les modifications non enregistrées.
-  }, [guildId, discordGuildId, discordEnabled, tournament.id, t]);
+  const discord = useTournamentDiscordOptions({
+    discordGuildId: discordGuildId || (isDiscordSnowflake(guildId) ? guildId : null),
+    tournamentId: tournament.id,
+    enabled: discordEnabled,
+    initialChannels,
+    initialRoles,
+  });
+  const discordError = discord.error ? t(DISCORD_ERROR_KEYS[discord.error]) : null;
 
   const discordCfg = readTournamentDiscordConfig(tournament.discord_config);
-  const initialAutomation = readTournamentAutomationSettings(tournament);
-
-  const settingsSchema = useMemo(
-    () =>
-      z
-        .object({
-          ...competitiveMetadataBaseShape,
-          automation_settings: TournamentAutomationSettingsSchema,
-          start_at: z.string(),
-          checkin_start_at: z.string(),
-          checkin_end_at: z.string(),
-          discord_registration_channel_id: z.string(),
-          discord_announcement_channel_id: z.string(),
-          discord_checkin_channel_id: z.string(),
-          discord_captain_role_id: z.string(),
-          discord_to_role_id: z.string(),
-          discord_modules: z.object({
-            announce_registration_open: z.boolean(),
-            announce_team_registered: z.boolean(),
-            announce_checkin: z.boolean(),
-            announce_match_results: z.boolean(),
-            announce_tournament_end: z.boolean(),
-            auto_create_channels: z.boolean(),
-            assign_captain_role: z.boolean(),
-            rename_captain_nickname: z.boolean(),
-          }),
-          discord_templates: z.object({
-            registration_open: z.string(),
-            team_registered: z.string(),
-            checkin: z.string(),
-            match_result: z.string(),
-            tournament_end: z.string(),
-          }),
-          discord_registration_modal_mode: z.enum(["INDIVIDUAL_FIELDS", "MULTILINE_ROSTER"]),
-          language: z.string(),
-        })
-        .superRefine((data, ctx) => {
-          validateCompetitiveMetadata(data, ctx, t);
-          if (discordEnabled && findOversizedTemplateKeys(data.discord_templates).length > 0) {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              path: ["discord_templates"],
-              message: t("adminSettingsPage.templateTooLongError", { max: DISCORD_TEMPLATE_MAX_LENGTH }),
-            });
-          }
-        }),
-    [discordEnabled, t],
-  );
+  const settingsSchema = useMemo(() => buildSettingsSchema(discordEnabled, t), [discordEnabled, t]);
 
   const {
     register,
@@ -195,33 +81,10 @@ export function SettingsClient({
     formState: { errors },
   } = useForm<SettingsFormValues>({
     resolver: zodResolver(settingsSchema),
-    defaultValues: {
-      ...defaultCompetitiveMetadataValues(tournament),
-      automation_settings: initialAutomation,
-      start_at: toDateTimeLocalValue(tournament.start_at),
-      checkin_start_at: toDateTimeLocalValue(tournament.checkin_start_at),
-      checkin_end_at: toDateTimeLocalValue(tournament.checkin_end_at),
-      discord_registration_channel_id: discordCfg.registration_channel_id || "",
-      discord_announcement_channel_id: discordCfg.announcement_channel_id || "",
-      discord_checkin_channel_id: discordCfg.checkin_channel_id || "",
-      discord_captain_role_id: discordCfg.captain_role_id || "",
-      discord_to_role_id: discordCfg.to_role_id || "",
-      discord_modules: { ...discordCfg.modules },
-      discord_templates: {
-        registration_open: discordCfg.templates.registration_open ?? "",
-        team_registered: discordCfg.templates.team_registered ?? "",
-        checkin: discordCfg.templates.checkin ?? "",
-        match_result: discordCfg.templates.match_result ?? "",
-        tournament_end: discordCfg.templates.tournament_end ?? "",
-      },
-      discord_registration_modal_mode: discordCfg.registration_modal_mode,
-      language: tournament.language || "fr",
-    },
+    defaultValues: settingsDefaultValues(tournament),
   });
 
   const automationSettings = useWatch({ control, name: "automation_settings" });
-  const isCheckinDisabled = automationSettings.checkin_mode === "DISABLED";
-  const isCheckinManual = automationSettings.checkin_mode === "REQUIRED_MANUAL";
   const selectedGamePreset = useWatch({ control, name: "game_preset" });
   const selectedParticipationMode = useWatch({ control, name: "participation_mode" });
   const selectedTeamSizeRaw = useWatch({ control, name: "team_size" });
@@ -369,183 +232,18 @@ export function SettingsClient({
           onChange={(next) => setValue("automation_settings", next, { shouldDirty: true })}
         />
 
-        <h2 className="text-xl font-bold text-white mb-4">{t("adminSettingsPage.datesSection")}</h2>
-
-        <div className="space-y-6">
-          <div className="space-y-3">
-            <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.startDate")}</label>
-            <input
-              type="datetime-local"
-              {...register("start_at")}
-              className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
-            />
-          </div>
-
-          {isCheckinDisabled ? (
-            <div className="bg-purple-950/20 border border-purple-900/40 rounded-xl p-4 text-xs text-purple-300">
-              {t("adminSettingsPage.checkinDatesNotRequired")}
-            </div>
-          ) : isCheckinManual ? (
-            <div className="bg-amber-950/20 border border-amber-900/40 rounded-xl p-4 text-xs text-amber-300">
-              {t("adminSettingsPage.checkinDatesManualNotRequired")}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-3">
-                <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.checkinStart")}</label>
-                <input
-                  type="datetime-local"
-                  {...register("checkin_start_at")}
-                  className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
-                />
-              </div>
-
-              <div className="space-y-3">
-                <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.checkinEnd")}</label>
-                <input
-                  type="datetime-local"
-                  {...register("checkin_end_at")}
-                  className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all outline-none"
-                />
-              </div>
-            </div>
-          )}
-        </div>
+        <TournamentDatesSection register={register} checkinMode={automationSettings.checkin_mode} />
 
         {discordEnabled && (
           <>
-            <h2 className="text-xl font-bold text-white mb-4 mt-8 flex items-center gap-2">
-              <MessageSquare className="w-5 h-5 text-indigo-400" />
-              {t("adminSettingsPage.channelsSection")}
-            </h2>
-
-            {isLoadingDiscord ? (
-              <div className="text-slate-400 text-sm animate-pulse">{t("adminSettingsPage.loadingDiscord")}</div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-
-                <div className="space-y-3">
-                  <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.regChannel")}</label>
-                  <select
-                    {...register("discord_registration_channel_id")}
-                    className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all outline-none"
-                  >
-                    <option value="">{t("adminSettingsPage.noChannel")}</option>
-                    {discordCfg.registration_channel_id &&
-                      !channels.some((ch) => ch.id === discordCfg.registration_channel_id) && (
-                        <option value={discordCfg.registration_channel_id} disabled className="text-amber-400 bg-slate-800">
-                          {t("adminSettingsPage.channelInaccessibleOption")} (#{discordCfg.registration_channel_id})
-                        </option>
-                      )}
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id}>#{ch.name}</option>
-                    ))}
-                  </select>
-                  {discordCfg.registration_channel_id &&
-                    !channels.some((ch) => ch.id === discordCfg.registration_channel_id) && (
-                      <p className="text-xs text-amber-300 flex items-center gap-1.5 mt-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        {t("adminSettingsPage.channelInaccessibleNotice")}
-                      </p>
-                    )}
-                </div>
-
-                <div className="space-y-3">
-                  <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.annChannel")}</label>
-                  <select
-                    {...register("discord_announcement_channel_id")}
-                    className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all outline-none"
-                  >
-                    <option value="">{t("adminSettingsPage.noChannel")}</option>
-                    {discordCfg.announcement_channel_id &&
-                      !channels.some((ch) => ch.id === discordCfg.announcement_channel_id) && (
-                        <option value={discordCfg.announcement_channel_id} disabled className="text-amber-400 bg-slate-800">
-                          {t("adminSettingsPage.channelInaccessibleOption")} (#{discordCfg.announcement_channel_id})
-                        </option>
-                      )}
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id}>#{ch.name}</option>
-                    ))}
-                  </select>
-                  {discordCfg.announcement_channel_id &&
-                    !channels.some((ch) => ch.id === discordCfg.announcement_channel_id) && (
-                      <p className="text-xs text-amber-300 flex items-center gap-1.5 mt-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        {t("adminSettingsPage.channelInaccessibleNotice")}
-                      </p>
-                    )}
-                </div>
-
-                <div className="space-y-3">
-                  <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.checkinChannelLabel")}</label>
-                  <select
-                    {...register("discord_checkin_channel_id")}
-                    className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all outline-none"
-                  >
-                    <option value="">{t("adminSettingsPage.noChannel")}</option>
-                    {discordCfg.checkin_channel_id &&
-                      !channels.some((ch) => ch.id === discordCfg.checkin_channel_id) && (
-                        <option value={discordCfg.checkin_channel_id} disabled className="text-amber-400 bg-slate-800">
-                          {t("adminSettingsPage.channelInaccessibleOption")} (#{discordCfg.checkin_channel_id})
-                        </option>
-                      )}
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id}>#{ch.name}</option>
-                    ))}
-                  </select>
-                  {discordCfg.checkin_channel_id &&
-                    !channels.some((ch) => ch.id === discordCfg.checkin_channel_id) && (
-                      <p className="text-xs text-amber-300 flex items-center gap-1.5 mt-1">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        {t("adminSettingsPage.channelInaccessibleNotice")}
-                      </p>
-                    )}
-                </div>
-              </div>
-            )}
-
-            <h2 className="text-xl font-bold text-white mb-4 mt-8 flex items-center gap-2">
-              <Shield className="w-5 h-5 text-purple-400" />
-              {t("adminSettingsPage.rolesSection")}
-            </h2>
-
-            {!canManageRoles && (
-              <p className="text-sm text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 mb-4">
-                {t("adminSettingsPage.rolesReserved")}
-              </p>
-            )}
-
-            {!isLoadingDiscord && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-3">
-                  <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.captainRoleLabel")}</label>
-                  <select
-                    {...register("discord_captain_role_id")}
-                    disabled={!canManageRoles}
-                    className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all outline-none disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    <option value="">{t("adminSettingsPage.noRole")}</option>
-                    {roles.map((ro) => (
-                      <option key={ro.id} value={ro.id}>@{ro.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-3">
-                  <label className="block text-sm font-semibold text-slate-300">{t("adminSettingsPage.toRoleLabel")}</label>
-                  <select
-                    {...register("discord_to_role_id")}
-                    disabled={!canManageRoles}
-                    className="w-full bg-slate-900/80 border border-slate-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all outline-none disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    <option value="">{t("adminSettingsPage.noRole")}</option>
-                    {roles.map((ro) => (
-                      <option key={ro.id} value={ro.id}>@{ro.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
+            <TournamentDiscordFields
+              register={register}
+              savedConfig={discordCfg}
+              channels={discord.channels}
+              roles={discord.roles}
+              isLoading={discord.isLoading}
+              canManageRoles={canManageRoles}
+            />
 
             <DiscordModularSettings
               tournamentName={tournament.name}

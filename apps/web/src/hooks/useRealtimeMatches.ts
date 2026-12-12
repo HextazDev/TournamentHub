@@ -2,12 +2,17 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/lib/supabase";
-import type { RealtimeChannel } from "@supabase/supabase-js";
+import type {
+  RealtimeChannel,
+  RealtimePostgresChangesFilter,
+  RealtimePostgresChangesPayload,
+} from "@supabase/supabase-js";
+import type { MatchRow, MatchWithTeams } from "@/types/tournament";
 
 interface UseRealtimeMatchesOptions {
-  initialMatches: any[];
-  phaseId?: string;
-  tournamentId?: string;
+  initialMatches: MatchWithTeams[];
+  phaseId?: string | undefined;
+  tournamentId?: string | undefined;
   enabled?: boolean;
 }
 
@@ -17,26 +22,28 @@ export function useRealtimeMatches({
   tournamentId,
   enabled = true,
 }: UseRealtimeMatchesOptions) {
-  const [matches, setMatches] = useState<any[]>(initialMatches);
+  const [matches, setMatches] = useState<MatchWithTeams[]>(initialMatches);
+  const [syncedInitialMatches, setSyncedInitialMatches] = useState<MatchWithTeams[]>(initialMatches);
   const [recentlyUpdatedMatchId, setRecentlyUpdatedMatchId] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const channelRef = useRef<RealtimeChannel | null>(null);
 
-  // Sync state if initialMatches prop updates from server revalidation
-  useEffect(() => {
+  // Revalidation serveur (router.refresh) : nouvelles props ➜ état réaligné pendant le rendu, sans effet.
+  if (syncedInitialMatches !== initialMatches) {
+    setSyncedInitialMatches(initialMatches);
     setMatches(initialMatches);
-  }, [initialMatches]);
+  }
 
-  const handleMatchChange = useCallback(async (payload: any) => {
-    const { eventType, new: newMatch, old: oldMatch } = payload;
-
-    if (eventType === "DELETE") {
-      setMatches((prev) => prev.filter((m) => m.id !== oldMatch.id));
+  const handleMatchChange = useCallback(async (payload: RealtimePostgresChangesPayload<MatchRow>) => {
+    if (payload.eventType === "DELETE") {
+      const deletedId = payload.old.id;
+      setMatches((prev) => prev.filter((m) => m.id !== deletedId));
       return;
     }
 
-    // Fetch relational team data for newly inserted or updated match if needed
-    let matchData = newMatch;
+    const newMatch = payload.new;
+    // Jointures (équipes, phase) relues pour un match inséré ou mis à jour qui a au moins une équipe.
+    let matchData: MatchWithTeams = newMatch;
     if (newMatch.team1_id || newMatch.team2_id) {
       const { data: populated } = await supabase
         .from("matches")
@@ -51,15 +58,16 @@ export function useRealtimeMatches({
 
     setMatches((prev) => {
       const index = prev.findIndex((m) => m.id === matchData.id);
-      if (index !== -1) {
+      const existing = prev[index];
+      if (existing) {
         const updated = [...prev];
-        updated[index] = { ...updated[index], ...matchData };
+        updated[index] = { ...existing, ...matchData };
         return updated;
       }
       return [matchData, ...prev];
     });
 
-    // Flash highlight effect on updated match
+    // Surbrillance temporaire du match mis à jour.
     setRecentlyUpdatedMatchId(matchData.id);
     setTimeout(() => {
       setRecentlyUpdatedMatchId((current) => (current === matchData.id ? null : current));
@@ -70,20 +78,13 @@ export function useRealtimeMatches({
     if (!enabled) return;
 
     const channelName = `realtime-matches:${phaseId || tournamentId || "global"}:${Date.now()}`;
-    let channel = supabase.channel(channelName);
+    const config: RealtimePostgresChangesFilter<"*"> = phaseId
+      ? { event: "*", schema: "public", table: "matches", filter: `phase_id=eq.${phaseId}` }
+      : { event: "*", schema: "public", table: "matches" };
 
-    const config: any = {
-      event: "*",
-      schema: "public",
-      table: "matches",
-    };
-
-    if (phaseId) {
-      config.filter = `phase_id=eq.${phaseId}`;
-    }
-
-    channel = channel
-      .on("postgres_changes", config, handleMatchChange)
+    const channel = supabase
+      .channel(channelName)
+      .on<MatchRow>("postgres_changes", config, handleMatchChange)
       .subscribe((status) => {
         setIsConnected(status === "SUBSCRIBED");
       });

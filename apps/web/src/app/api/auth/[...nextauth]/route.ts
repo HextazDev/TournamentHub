@@ -15,16 +15,17 @@ export const authOptions: NextAuthOptions = {
     async jwt({ token, account, profile }) {
       if (account) {
         token.accessToken = account.access_token;
-        if (profile && 'id' in profile) {
-          token.id = (profile as any).id;
+        if (profile && "id" in profile && typeof profile.id === "string") {
+          token.id = profile.id;
         }
       }
       return token;
     },
     async session({ session, token }) {
-      (session as { accessToken?: unknown }).accessToken = token.accessToken;
-      if (session.user) {
-        (session.user as { id?: unknown }).id = token.id || token.sub;
+      if (token.accessToken) session.accessToken = token.accessToken;
+      const discordId = token.id ?? token.sub;
+      if (session.user && discordId) {
+        session.user.id = discordId;
       }
       return session;
     },

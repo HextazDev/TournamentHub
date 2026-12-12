@@ -8,7 +8,6 @@ vi.mock("../utils/logger", () => ({
 }));
 vi.mock("../services/GuildRegistryService", () => ({
   GuildRegistryService: { syncGuildAdmins: vi.fn().mockResolvedValue(true) },
-  readToRoleId: vi.fn().mockResolvedValue({ ok: true, toRoleId: "to-role" }),
 }));
 vi.mock("../services/MemberAccessService", () => ({
   invalidateGuildAccess: vi.fn(),

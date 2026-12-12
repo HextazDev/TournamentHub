@@ -27,11 +27,6 @@ export interface Viewer {
   guildsError: boolean;
 }
 
-interface SessionWithDiscord {
-  accessToken?: string;
-  user?: { id?: string };
-}
-
 /**
  * Discord limite fortement /users/@me/guilds : sans cache, naviguer dans le site suffit à déclencher des 429.
  * En cas d'échec, la dernière liste connue reste utilisée plutôt que de priver le visiteur de ses droits Discord.
@@ -69,7 +64,7 @@ export interface ViewerSession {
  * À préférer à getViewer() dès que la liste des serveurs Discord n'est pas nécessaire.
  */
 export const getViewerSession = cache(async (): Promise<ViewerSession> => {
-  const session = (await getServerSession(authOptions)) as SessionWithDiscord | null;
+  const session = await getServerSession(authOptions);
   const discordId = session?.user?.id ?? null;
   const accessToken = session?.accessToken ?? null;
   if (!discordId) return { discordId: null, accessToken: null };

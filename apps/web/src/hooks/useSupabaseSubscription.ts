@@ -2,14 +2,21 @@
 
 import { useEffect, useRef, useCallback } from "react";
 import { supabase } from "@/lib/supabase";
-import type { RealtimeChannel } from "@supabase/supabase-js";
+import type {
+  RealtimeChannel,
+  RealtimePostgresChangesFilter,
+  RealtimePostgresChangesPayload,
+} from "@supabase/supabase-js";
+
+type ChangeEvent = "INSERT" | "UPDATE" | "DELETE" | "*";
+export type TableChangePayload = RealtimePostgresChangesPayload<Record<string, unknown>>;
 
 interface UseSupabaseSubscriptionOptions {
   table: string;
   filter?: string;
-  event?: "INSERT" | "UPDATE" | "DELETE" | "*";
+  event?: ChangeEvent;
   schema?: string;
-  onChange: (payload: any) => void;
+  onChange: (payload: TableChangePayload) => void;
   enabled?: boolean;
 }
 
@@ -28,24 +35,19 @@ export function useSupabaseSubscription({
     onChangeRef.current = onChange;
   }, [onChange]);
 
-  const stableCallback = useCallback((payload: any) => {
-    if (onChangeRef.current) {
-      onChangeRef.current(payload);
-    }
+  const stableCallback = useCallback((payload: TableChangePayload) => {
+    onChangeRef.current(payload);
   }, []);
 
   useEffect(() => {
     if (!enabled) return;
 
     const channelName = `${schema}:${table}:${filter || "all"}:${Date.now()}`;
+    const config: RealtimePostgresChangesFilter<ChangeEvent> = filter
+      ? { event, schema, table, filter }
+      : { event, schema, table };
 
-    let channel = supabase.channel(channelName);
-
-    const config: any = { event, schema, table };
-    if (filter) config.filter = filter;
-
-    channel = channel.on("postgres_changes", config, stableCallback).subscribe();
-
+    const channel = supabase.channel(channelName).on("postgres_changes", config, stableCallback).subscribe();
     channelRef.current = channel;
 
     return () => {

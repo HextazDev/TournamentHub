@@ -1,7 +1,7 @@
 import { cache } from "react";
 import { GuildDirectoryReasonSchema, type GuildDirectoryReason } from "@hub/shared";
 import { supabaseAdmin } from "./supabase-admin";
-import { splitServers, type GuildSummary, type ManageScope, type ManageState, type SetupFields } from "./accessRules";
+import { splitServers, type GuildSummary, type ManageState, type SetupFields } from "./accessRules";
 import type { Viewer } from "./viewer";
 
 /** Vues « Mes serveurs » et « Panel organisateur » du visiteur connecté (lectures service_role bornées à ses serveurs / organisations). */

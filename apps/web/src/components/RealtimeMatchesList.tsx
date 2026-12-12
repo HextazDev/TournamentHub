@@ -4,9 +4,11 @@ import { useRealtimeMatches } from "@/hooks/useRealtimeMatches";
 import { RealtimeBadge } from "@/components/RealtimeBadge";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { formatRoundName } from "@hub/shared";
+import { sortRecentMatches, sortUpcomingMatches, splitMatchesByStatus } from "@/lib/matchLists";
+import type { MatchWithTeams } from "@/types/tournament";
 
 interface RealtimeMatchesListProps {
-  initialMatches: any[];
+  initialMatches: MatchWithTeams[];
   tournamentId?: string;
   phaseId?: string;
   limitRecent?: number;
@@ -29,31 +31,9 @@ export function RealtimeMatchesList({
     phaseId,
   });
 
-  const recentMatchesAll = matches
-    .filter((m) => m.status === "COMPLETED" || m.status === "FF" || m.status === "BYE")
-    .sort((a, b) => {
-      const orderA = a.phase?.phase_order || 0;
-      const orderB = b.phase?.phase_order || 0;
-      if (orderB !== orderA) return orderB - orderA;
-
-      const dateA = new Date(a.updated_at || a.created_at).getTime();
-      const dateB = new Date(b.updated_at || b.created_at).getTime();
-      return dateB - dateA;
-    });
-
-  const upcomingMatchesAll = matches
-    .filter((m) => m.status !== "COMPLETED" && m.status !== "FF" && m.status !== "BYE")
-    .sort((a, b) => {
-      const orderA = a.phase?.phase_order || 0;
-      const orderB = b.phase?.phase_order || 0;
-      if (orderA !== orderB) return orderA - orderB;
-
-      const roundA = a.round_number || 0;
-      const roundB = b.round_number || 0;
-      if (roundA !== roundB) return roundA - roundB;
-
-      return (a.match_number || 0) - (b.match_number || 0);
-    });
+  const { recent, upcoming } = splitMatchesByStatus(matches);
+  const recentMatchesAll = sortRecentMatches(recent);
+  const upcomingMatchesAll = sortUpcomingMatches(upcoming);
 
   const recentMatches = limitRecent ? recentMatchesAll.slice(0, limitRecent) : recentMatchesAll;
   const upcomingMatches = limitUpcoming ? upcomingMatchesAll.slice(0, limitUpcoming) : upcomingMatchesAll;

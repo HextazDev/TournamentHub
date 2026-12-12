@@ -1,5 +1,6 @@
 "use client";
 
+import type { PhaseSummary } from "@/types/tournament";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { botApiFetch } from "@/utils/api";
@@ -42,7 +43,7 @@ export function PhaseConfigClient({
   guildId, 
   totalTeams 
 }: { 
-  phase: any, 
+  phase: PhaseSummary,
   tournamentId: string, 
   guildId: string, 
   totalTeams: number 

@@ -3,33 +3,13 @@
 import React from "react";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { compareStandings, computeStandings, resolveGroupPoints, type StandingsMatch } from "@hub/shared";
-
-export interface PhaseTeamStat {
-  id: string;
-  team_id: string;
-  group_id: string | null;
-  seed: number | null;
-  played: number;
-  wins: number;
-  draws: number;
-  losses: number;
-  forfeits: number;
-  score_for: number;
-  score_against: number;
-  differential: number;
-  points: number;
-  teams: {
-    id: string;
-    name: string;
-    logo_url: string | null;
-  };
-}
+import type { PhaseTeamRow } from "@/types/tournament";
 
 /**
  * Sans matchs fournis : valeurs persistées (phase_teams). Avec matchs : même calcul partagé que le bot
  * (`computeStandings` de @hub/shared), pour un classement identique web / Discord (LB-06).
  */
-function withStandings(teams: PhaseTeamStat[], matches: readonly StandingsMatch[] | undefined, settings: unknown): PhaseTeamStat[] {
+function withStandings(teams: PhaseTeamRow[], matches: readonly StandingsMatch[] | undefined, settings: unknown): PhaseTeamRow[] {
   if (!matches || matches.length === 0) return teams;
   const standings = computeStandings(teams.map((team) => team.team_id), matches, resolveGroupPoints(settings));
   return teams.map((team) => {
@@ -38,7 +18,7 @@ function withStandings(teams: PhaseTeamStat[], matches: readonly StandingsMatch[
   });
 }
 
-export function LeaderboardTable({ teams, matches, settings }: { teams: PhaseTeamStat[], matches?: readonly StandingsMatch[], settings?: unknown }) {
+export function LeaderboardTable({ teams, matches, settings }: { teams: PhaseTeamRow[], matches?: readonly StandingsMatch[], settings?: unknown }) {
   const { t } = useTranslation();
   const sortedTeams = [...withStandings(teams, matches, settings)].sort(compareStandings);
 
@@ -70,7 +50,7 @@ export function LeaderboardTable({ teams, matches, settings }: { teams: PhaseTea
           ) : (
             sortedTeams.map((stat, index) => (
               <tr 
-                key={stat.id || stat.team_id}
+                key={stat.team_id}
                 className="hover:bg-slate-800/30 transition-colors"
               >
                 <td className="px-4 py-3 text-center font-bold text-slate-500">

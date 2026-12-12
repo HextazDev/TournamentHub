@@ -1,11 +1,12 @@
 "use client";
 
 import { useMemo } from "react";
+import type { MatchWithTeams } from "@/types/tournament";
 import { formatRoundName } from "@hub/shared";
 import { Trophy, Clock, CheckCircle2, ShieldAlert } from "lucide-react";
 import { useTranslation } from "@/i18n/LanguageContext";
 
-export function MatchesOverviewClient({ guildId, tournamentId, allMatches }: { guildId: string; tournamentId: string; allMatches: any[] }) {
+export function MatchesOverviewClient({ allMatches }: { allMatches: MatchWithTeams[] }) {
   const { t } = useTranslation();
   const stats = useMemo(() => {
     let pending = 0;
@@ -87,7 +88,7 @@ export function MatchesOverviewClient({ guildId, tournamentId, allMatches }: { g
               {allMatches.map((match) => (
                 <tr key={match.id} className="hover:bg-slate-800/30 transition-colors">
                   <td className="px-4 py-3">{match.phase?.name || "-"}</td>
-                  <td className="px-4 py-3">{formatRoundName(match.round_number, match.phase?.format)} - M{match.match_number}</td>
+                  <td className="px-4 py-3">{match.round_number !== null ? formatRoundName(match.round_number, match.phase?.format) : "-"} - M{match.match_number ?? "?"}</td>
                   <td className="px-4 py-3 text-white font-medium">{match.team1?.name || t("common.tbd")}</td>
                   <td className="px-4 py-3 text-center text-slate-400 font-mono">
                     {match.status === "PENDING" ? "-" : `${match.team1_score ?? 0} - ${match.team2_score ?? 0}`}
