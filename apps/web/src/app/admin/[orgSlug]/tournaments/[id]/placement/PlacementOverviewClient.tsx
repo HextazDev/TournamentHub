@@ -1,5 +1,6 @@
 "use client";
 
+import type { PhaseSummary } from "@/types/tournament";
 import { CopyX, GitMerge, LayoutGrid, Network, LayoutList } from "lucide-react";
 import Link from "next/link";
 import { useTranslation } from "@/i18n/LanguageContext";
@@ -11,7 +12,7 @@ export function PlacementOverviewClient({
 }: { 
   tournamentId: string; 
   guildId: string; 
-  initialPhases: any[] 
+  initialPhases: PhaseSummary[]
 }) {
   const { t } = useTranslation();
 

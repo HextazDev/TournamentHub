@@ -24,7 +24,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
   }
 
-  const discordId = (session.user as any)?.id || "";
+  const discordId = session.user.id ?? "";
 
   try {
     const res = await fetch(`${botApiUrl}/api/tournaments/archive-and-init`, {
@@ -45,7 +45,7 @@ export async function POST(request: Request) {
 
     const data = await res.json();
     return NextResponse.json(data);
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Error calling bot API:", error);
     return NextResponse.json(botAccessError(BOT_UNREACHABLE, await getServerLocale()), { status: 502 });
   }

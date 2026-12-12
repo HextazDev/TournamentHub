@@ -1,5 +1,7 @@
 import { notFound } from "next/navigation";
-﻿import { supabaseAdmin } from "@/lib/supabase-admin";
+import { sortUpcomingMatches } from "@/lib/matchLists";
+import type { MatchWithTeams } from "@/types/tournament";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 import { getManagedTournament } from "@/lib/viewer";
 import { MatchesOverviewClient } from "./MatchesOverviewClient";
 
@@ -23,22 +25,8 @@ export default async function MatchesOverviewPage({
     console.error("Error fetching all matches:", error);
   }
 
-  // Trier les matchs : d'abord par ordre de la phase (phase_order), puis par round_number, puis par match_number
-  const sortedMatches = (matches || []).sort((a: any, b: any) => {
-    if (a.phase?.phase_order !== b.phase?.phase_order) {
-      return (a.phase?.phase_order || 0) - (b.phase?.phase_order || 0);
-    }
-    if (a.round_number !== b.round_number) {
-      return a.round_number - b.round_number;
-    }
-    return a.match_number - b.match_number;
-  });
+  // Ordre de jeu : phase, ronde, puis numéro de match.
+  const sortedMatches = sortUpcomingMatches<MatchWithTeams>(matches ?? []);
 
-  return (
-    <MatchesOverviewClient
-      guildId={guildId}
-      tournamentId={tournamentId}
-      allMatches={sortedMatches}
-    />
-  );
+  return <MatchesOverviewClient allMatches={sortedMatches} />;
 }

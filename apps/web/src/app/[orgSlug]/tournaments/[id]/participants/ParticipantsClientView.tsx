@@ -4,11 +4,16 @@ import { useState } from "react";
 import { Users, User, X } from "lucide-react";
 import { useTranslation } from "@/i18n/LanguageContext";
 
-type Team = any;
+/** Équipe publique : nom et pseudos en jeu de son roster, sans code ami ni identifiant Discord. */
+export interface PublicTeam {
+  id: string;
+  name: string;
+  team_members: { id: string; ingame_name: string }[];
+}
 
-export function ParticipantsClientView({ teams }: { teams: Team[] }) {
+export function ParticipantsClientView({ teams }: { teams: PublicTeam[] }) {
   const { t } = useTranslation();
-  const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
+  const [selectedTeam, setSelectedTeam] = useState<PublicTeam | null>(null);
 
   const handleClose = () => setSelectedTeam(null);
 
@@ -84,12 +89,12 @@ export function ParticipantsClientView({ teams }: { teams: Team[] }) {
                <h3 className="text-lg font-bold text-slate-300 mb-4">{t("participants.lineup")}</h3>
                
                <div className="space-y-2">
-                 {selectedTeam.members && Array.isArray(selectedTeam.members) && selectedTeam.members.length > 0 ? (
-                   selectedTeam.members.map((member: any, index: number) => (
-                     <div key={index} className="bg-slate-900 border border-slate-800 p-4 rounded flex items-center gap-3">
+                 {selectedTeam.team_members.length > 0 ? (
+                   selectedTeam.team_members.map((member, index) => (
+                     <div key={member.id} className="bg-slate-900 border border-slate-800 p-4 rounded flex items-center gap-3">
                        <User className="w-5 h-5 text-slate-500" />
                        <span className="text-slate-300 font-medium">
-                         {typeof member === 'string' ? member : (member.name || member.id || t("participants.playerNumber", { number: index + 1 }))}
+                         {member.ingame_name || t("participants.playerNumber", { number: index + 1 })}
                        </span>
                      </div>
                    ))

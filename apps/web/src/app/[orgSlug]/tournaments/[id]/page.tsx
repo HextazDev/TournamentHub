@@ -10,6 +10,8 @@ import { formatRoundName, isTournamentRegistrationOpen, readTournamentAutomation
 import { t } from "@/i18n";
 import { getServerLocale } from "@/i18n/server";
 import { LocalizedDate } from "@/components/ui/LocalizedDate";
+import { sortRecentMatches, sortUpcomingMatches, splitMatchesByStatus } from "@/lib/matchLists";
+import type { MatchWithTeams } from "@/types/tournament";
 
 export default async function PublicTournamentOverview({
   params,
@@ -45,7 +47,7 @@ export default async function PublicTournamentOverview({
   const totalTeams = teams?.length || 0;
 
   // Manual fetching of matches
-  let matches: any[] = [];
+  let matches: MatchWithTeams[] = [];
   if (phases && phases.length > 0) {
     const phaseIds = phases.map(p => p.id);
     const { data } = await supabaseAdmin
@@ -55,34 +57,10 @@ export default async function PublicTournamentOverview({
     if (data) matches = data;
   }
 
-  // Split into recent and upcoming and limit to 4
-  const recentMatches = matches
-    .filter(m => m.status === 'COMPLETED' || m.status === 'FF' || m.status === 'BYE')
-    .sort((a, b) => {
-      const orderA = a.phase?.phase_order || 0;
-      const orderB = b.phase?.phase_order || 0;
-      if (orderB !== orderA) return orderB - orderA;
-      
-      const dateA = new Date(a.updated_at || a.created_at).getTime();
-      const dateB = new Date(b.updated_at || b.created_at).getTime();
-      return dateB - dateA;
-    })
-    .slice(0, 4);
-
-  const upcomingMatches = matches
-    .filter(m => m.status !== 'COMPLETED' && m.status !== 'FF' && m.status !== 'BYE')
-    .sort((a, b) => {
-      const orderA = a.phase?.phase_order || 0;
-      const orderB = b.phase?.phase_order || 0;
-      if (orderA !== orderB) return orderA - orderB;
-      
-      const roundA = a.round_number || 0;
-      const roundB = b.round_number || 0;
-      if (roundA !== roundB) return roundA - roundB;
-      
-      return (a.match_number || 0) - (b.match_number || 0);
-    })
-    .slice(0, 4);
+  // Derniers résultats et prochains matchs, limités à 4 chacun.
+  const { recent, upcoming } = splitMatchesByStatus(matches);
+  const recentMatches = sortRecentMatches(recent).slice(0, 4);
+  const upcomingMatches = sortUpcomingMatches(upcoming).slice(0, 4);
 
   const automation = readTournamentAutomationSettings(tournament);
   const now = new Date();

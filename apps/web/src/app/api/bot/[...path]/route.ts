@@ -18,7 +18,7 @@ import { resolveServerBotApiUrl } from "@/lib/config";
  */
 async function handleProxy(request: Request, { params }: { params: Promise<{ path: string[] }> }) {
   const session = await getServerSession(authOptions);
-  const discordId = (session?.user as { id?: string } | undefined)?.id;
+  const discordId = session?.user?.id;
   if (!discordId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

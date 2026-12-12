@@ -7,12 +7,12 @@ import { Square, Clock, ShieldAlert, Calendar } from "lucide-react";
 import { useToast } from "@/context/ToastContext";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { useTranslation } from "@/i18n/LanguageContext";
-import { readTournamentAutomationSettings } from "@hub/shared";
+import { readTournamentAutomationSettings, type Tournament } from "@hub/shared";
 import { getErrorMessage, readApiError } from "@/utils/errors";
 import { useDateFormatter } from "@/lib/useDateFormatter";
 
 interface Props {
-  tournament: any;
+  tournament: Pick<Tournament, "id" | "status" | "automation_settings" | "checkin_mode" | "checkin_start_at" | "checkin_end_at">;
   guildId: string;
 }
 

@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import type { PhaseSummary } from "@/types/tournament";
 import { usePathname } from "next/navigation";
 import { LayoutDashboard, Users, Trophy } from "lucide-react";
 import { useTranslation } from "@/i18n/LanguageContext";
 
-export default function MatchesTabs({ guildId, tournamentId, phases }: { guildId: string; tournamentId: string; phases: any[] }) {
+export default function MatchesTabs({ guildId, tournamentId, phases }: { guildId: string; tournamentId: string; phases: PhaseSummary[] }) {
   const pathname = usePathname();
   const { t } = useTranslation();
   const basePath = `/admin/${guildId}/tournaments/${tournamentId}/matches`;
@@ -26,8 +27,8 @@ export default function MatchesTabs({ guildId, tournamentId, phases }: { guildId
 
       {phases.map((phase, index) => {
         let Icon = LayoutDashboard;
-        if (phase.format === 'round_robin' || phase.format === 'swiss') Icon = Users;
-        else if (phase.format === 'single_elimination' || phase.format === 'double_elimination') Icon = Trophy;
+        if (phase.format === "ROUND_ROBIN" || phase.format === "SWISS") Icon = Users;
+        else if (phase.format === "SINGLE_ELIM" || phase.format === "DOUBLE_ELIM") Icon = Trophy;
 
         const phasePath = `${basePath}/${phase.id}`;
 

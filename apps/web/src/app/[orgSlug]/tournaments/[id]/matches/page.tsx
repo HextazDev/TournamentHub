@@ -5,6 +5,7 @@ import { RealtimeMatchesList } from "@/components/RealtimeMatchesList";
 import { cookies } from "next/headers";
 import { t } from "@/i18n";
 import { Locale } from "@/i18n/types";
+import type { MatchWithTeams } from "@/types/tournament";
 
 export default async function PublicMatchesPage({
   params,
@@ -20,7 +21,7 @@ export default async function PublicMatchesPage({
   // Get phase IDs via tournament
   const { data: phases } = await supabaseAdmin.from("phases").select("id").eq("tournament_id", id);
   
-  let matches: any[] = [];
+  let matches: MatchWithTeams[] = [];
   if (phases && phases.length > 0) {
     const phaseIds = phases.map(p => p.id);
     const { data } = await supabaseAdmin
