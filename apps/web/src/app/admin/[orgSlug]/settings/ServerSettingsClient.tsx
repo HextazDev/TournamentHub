@@ -1,20 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { botApiFetch } from '@/utils/api';
-import { Save, Loader2, RefreshCw, AlertTriangle } from "lucide-react";
+import { Save, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "@/i18n/LanguageContext";
 import { getErrorMessage, readApiError } from "@/utils/errors";
-import {
-  DEFAULT_DISCORD_MODULES,
-  PublicContactUrlSchema,
-  isDiscordSnowflake,
-  readDiscordModulesConfig,
-  type DiscordModuleKey,
-  type DiscordModulesConfig,
-} from "@hub/shared";
+import { PublicContactUrlSchema, type DiscordModuleKey } from "@hub/shared";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { DiscordModuleCheckboxes } from "@/components/admin/DiscordModularSettings";
+import { DiscordIntegrationToggle } from "./DiscordIntegrationToggle";
+import { ServerDiscordFields } from "./ServerDiscordFields";
+import { useOrganizationSettings } from "./useOrganizationSettings";
 
 /** Formulaire des paramètres du serveur : rendu uniquement si canPerform(..., "MANAGE_SERVER_SETTINGS") (SEC-16). */
 export function ServerSettingsClient({
@@ -26,114 +22,27 @@ export function ServerSettingsClient({
 }) {
   const { t } = useTranslation();
 
-  const [loading, setLoading] = useState(true);
+  const {
+    loading,
+    apiError,
+    loadFailed,
+    settings,
+    setSettings,
+    defaultModules,
+    setDefaultModules,
+    discordRoles,
+    discordChannels,
+    discordEnabled,
+    setDiscordEnabled,
+    linkedGuildId,
+    setLinkedGuildId,
+  } = useOrganizationSettings(guildId);
+
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ type: "", text: "" });
-
-  const [settings, setSettings] = useState({
-    captain_role_id: "",
-    to_role_id: "",
-    checkin_channel_id: "",
-    announcement_channel_id: "",
-    registration_channel_id: "",
-    language: "fr",
-    invite_url: "",
-  });
-  const [defaultModules, setDefaultModules] = useState<DiscordModulesConfig>({ ...DEFAULT_DISCORD_MODULES });
-
-  const [discordRoles, setDiscordRoles] = useState<{ id: string; name: string }[]>([]);
-  const [discordChannels, setDiscordChannels] = useState<{ id: string; name: string }[]>([]);
-  const [discordEnabled, setDiscordEnabled] = useState(true);
   const [togglingDiscord, setTogglingDiscord] = useState(false);
-  const [apiError, setApiError] = useState("");
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [linkedGuildId, setLinkedGuildId] = useState("");
   const [showDisableModal, setShowDisableModal] = useState(false);
   const [cleanupDiscord, setCleanupDiscord] = useState(false);
-
-  useEffect(() => {
-    async function loadData() {
-      setLoading(true);
-      setApiError("");
-      setLoadFailed(false);
-      try {
-        let activeDiscord = isDiscordSnowflake(guildId);
-        let targetDiscordGuildId: string | null = isDiscordSnowflake(guildId) ? guildId : null;
-
-        try {
-          const orgRes = await fetch(`/api/bot/organizations/${guildId}`);
-          if (!orgRes.ok) {
-            const errMsg = (await readApiError(orgRes)) ?? t("adminSettings.botError");
-            setApiError(errMsg);
-            setLoadFailed(true);
-            setLoading(false);
-            return;
-          }
-          const orgData = (await orgRes.json()) as {
-            language?: string;
-            invite_url?: string;
-            public_contact_url?: string;
-            discordEnabled?: boolean;
-            discordGuildId?: string | null;
-            discordConfig?: Record<string, unknown>;
-          };
-          activeDiscord = Boolean(orgData.discordEnabled);
-          setDiscordEnabled(activeDiscord);
-          targetDiscordGuildId = orgData.discordGuildId || (isDiscordSnowflake(guildId) ? guildId : null);
-          setLinkedGuildId(orgData.discordGuildId ?? "");
-          const cfg = orgData.discordConfig ?? {};
-          const readStr = (val: unknown) => (typeof val === "string" ? val : "");
-          setSettings({
-            captain_role_id: readStr(cfg.captain_role_id),
-            to_role_id: readStr(cfg.to_role_id),
-            checkin_channel_id: readStr(cfg.checkin_channel_id),
-            announcement_channel_id: readStr(cfg.announcement_channel_id),
-            registration_channel_id: readStr(cfg.registration_channel_id),
-            language: orgData.language || "fr",
-            invite_url: orgData.invite_url || orgData.public_contact_url || "",
-          });
-          setDefaultModules(readDiscordModulesConfig(cfg.modules));
-        } catch (orgErr) {
-          console.error(orgErr);
-          setApiError(t("adminSettings.botError"));
-          setLoadFailed(true);
-          setLoading(false);
-          return;
-        }
-
-        if (activeDiscord && targetDiscordGuildId && isDiscordSnowflake(targetDiscordGuildId)) {
-          try {
-            const rolesRes = await fetch(`/api/bot/discord/roles?guildId=${targetDiscordGuildId}`);
-            if (rolesRes.ok) {
-              const roles = await rolesRes.json();
-              setDiscordRoles(roles);
-            }
-          } catch {
-            setApiError(t("adminSettings.botError"));
-          }
-
-          try {
-            const channelsRes = await fetch(`/api/bot/discord/channels?guildId=${targetDiscordGuildId}`);
-            if (channelsRes.ok) {
-              const channels = await channelsRes.json();
-              setDiscordChannels(channels);
-            }
-          } catch (channelsErr: unknown) {
-            console.error("[ServerSettingsClient] Lecture des salons Discord impossible:", channelsErr);
-            setApiError(t("adminSettings.botError"));
-          }
-        }
-      } catch (err) {
-        console.error(err);
-        setApiError(t("adminSettings.botError"));
-        setLoadFailed(true);
-      }
-      setLoading(false);
-    }
-    loadData();
-  // Ne dépend que du serveur : la session NextAuth est relue à chaque retour sur l'onglet, et la relancer
-  // ici rechargeait la base par-dessus les modifications non enregistrées.
-  }, [guildId, t]);
 
   const updateDiscordIntegration = async (body: Record<string, unknown>, nextState: boolean) => {
     setTogglingDiscord(true);
@@ -257,253 +166,25 @@ export function ServerSettingsClient({
       </div>
 
       <form onSubmit={handleSave} className="bg-slate-800 p-8 rounded-2xl border border-slate-700 shadow-xl space-y-6">
-        {/* INTÉGRATIONS OPTIONNELLES (RFC 0001) */}
-        <div className="space-y-4 pb-4 border-b border-slate-700">
-          <h2 className="text-xl font-semibold text-slate-200">{t("organizations.integrationsTitle")}</h2>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/70 p-4 rounded-xl border border-slate-700">
-            <div>
-              <h3 className="text-sm font-bold text-white">{t("organizations.discordIntegrationTitle")}</h3>
-              <p className="text-xs text-slate-400 mt-1">{t("organizations.discordIntegrationDesc")}</p>
-            </div>
-            {discordEnabled ? (
-              <button
-                type="button"
-                disabled={togglingDiscord}
-                onClick={() => setShowDisableModal(true)}
-                className="px-4 py-2 rounded-lg text-xs font-bold transition-colors bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30"
-              >
-                {t("organizations.disableDiscord")}
-              </button>
-            ) : (
-              <div className="flex flex-col sm:flex-row gap-2">
-                <select
-                  aria-label={t("organizations.chooseGuild")}
-                  value={linkedGuildId}
-                  onChange={(e) => setLinkedGuildId(e.target.value)}
-                  className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
-                >
-                  <option value="">{t("organizations.chooseGuild")}</option>
-                  {manageableGuilds.map((guild) => (
-                    <option key={guild.id} value={guild.id}>{guild.name}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={togglingDiscord || !linkedGuildId}
-                  onClick={handleEnableDiscord}
-                  className="px-4 py-2 rounded-lg text-xs font-bold transition-colors bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white"
-                >
-                  {t("organizations.connectDiscord")}
-                </button>
-              </div>
-            )}
-          </div>
-          {!discordEnabled && manageableGuilds.length === 0 && (
-            <p className="text-xs text-slate-400">{t("organizations.noManageableGuild")}</p>
-          )}
-        </div>
+        <DiscordIntegrationToggle
+          discordEnabled={discordEnabled}
+          toggling={togglingDiscord}
+          linkedGuildId={linkedGuildId}
+          manageableGuilds={manageableGuilds}
+          onLinkedGuildChange={setLinkedGuildId}
+          onEnable={handleEnableDiscord}
+          onRequestDisable={() => setShowDisableModal(true)}
+        />
 
         {/* RÔLES ET SALONS DISCORD */}
         {discordEnabled ? (
           <>
-            {/* RÔLES */}
-            <div className="space-y-6">
-              <h2 className="text-xl font-semibold text-slate-200 border-b border-slate-700 pb-2">{t("adminSettings.rolesSection")}</h2>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="captain_role_id" className="text-sm font-medium text-slate-400">{t("adminSettings.captainRole")}</label>
-                  {discordRoles.length > 0 ? (
-                    <select
-                      id="captain_role_id"
-                      name="captain_role_id"
-                      value={settings.captain_role_id}
-                      onChange={handleChange}
-                      className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 focus:outline-none"
-                    >
-                      <option value="">{t("adminSettings.selectRole")}</option>
-                      {discordRoles.map((role) => (
-                        <option key={role.id} value={role.id}>{role.name}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      id="captain_role_id"
-                      type="text"
-                      name="captain_role_id"
-                      value={settings.captain_role_id}
-                      onChange={handleChange}
-                      placeholder={t("adminSettings.roleIdPlaceholder")}
-                      className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white"
-                    />
-                  )}
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="to_role_id" className="text-sm font-medium text-slate-400">{t("adminSettings.toRole")}</label>
-                  {discordRoles.length > 0 ? (
-                    <select
-                      id="to_role_id"
-                      name="to_role_id"
-                      value={settings.to_role_id}
-                      onChange={handleChange}
-                      className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 focus:outline-none"
-                    >
-                      <option value="">{t("adminSettings.selectRole")}</option>
-                      {discordRoles.map((role) => (
-                        <option key={role.id} value={role.id}>{role.name}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      id="to_role_id"
-                      type="text"
-                      name="to_role_id"
-                      value={settings.to_role_id}
-                      onChange={handleChange}
-                      placeholder={t("adminSettings.roleIdPlaceholder")}
-                      className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white"
-                    />
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* SALONS */}
-            <div className="space-y-6 pt-4">
-              <h2 className="text-xl font-semibold text-slate-200 border-b border-slate-700 pb-2">{t("adminSettings.channelsSection")}</h2>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="checkin_channel_id" className="text-sm font-medium text-slate-400">{t("adminSettings.checkinChannel")}</label>
-                  {discordChannels.length > 0 ? (
-                    <>
-                      <select
-                        id="checkin_channel_id"
-                        name="checkin_channel_id"
-                        value={settings.checkin_channel_id}
-                        onChange={handleChange}
-                        className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 focus:outline-none"
-                      >
-                        <option value="">{t("adminSettings.selectChannel")}</option>
-                        {settings.checkin_channel_id &&
-                          !discordChannels.some((ch) => ch.id === settings.checkin_channel_id) && (
-                            <option value={settings.checkin_channel_id} disabled className="text-amber-400 bg-slate-800">
-                              {t("adminSettings.channelInaccessibleOption")} (#{settings.checkin_channel_id})
-                            </option>
-                          )}
-                        {discordChannels.map((ch) => (
-                          <option key={ch.id} value={ch.id}>#{ch.name}</option>
-                        ))}
-                      </select>
-                      {settings.checkin_channel_id &&
-                        !discordChannels.some((ch) => ch.id === settings.checkin_channel_id) && (
-                          <p className="text-xs text-amber-300 flex items-center gap-1.5 mt-1">
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            {t("adminSettings.channelInaccessibleNotice")}
-                          </p>
-                        )}
-                    </>
-                  ) : (
-                    <input
-                      id="checkin_channel_id"
-                      type="text"
-                      name="checkin_channel_id"
-                      value={settings.checkin_channel_id}
-                      onChange={handleChange}
-                      placeholder={t("adminSettings.channelIdPlaceholder")}
-                      className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white"
-                    />
-                  )}
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <label htmlFor="announcement_channel_id" className="text-sm font-medium text-slate-400">{t("adminSettings.announcementChannel")}</label>
-                  {discordChannels.length > 0 ? (
-                    <>
-                      <select
-                        id="announcement_channel_id"
-                        name="announcement_channel_id"
-                        value={settings.announcement_channel_id}
-                        onChange={handleChange}
-                        className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 focus:outline-none"
-                      >
-                        <option value="">{t("adminSettings.selectChannel")}</option>
-                        {settings.announcement_channel_id &&
-                          !discordChannels.some((ch) => ch.id === settings.announcement_channel_id) && (
-                            <option value={settings.announcement_channel_id} disabled className="text-amber-400 bg-slate-800">
-                              {t("adminSettings.channelInaccessibleOption")} (#{settings.announcement_channel_id})
-                            </option>
-                          )}
-                        {discordChannels.map((ch) => (
-                          <option key={ch.id} value={ch.id}>#{ch.name}</option>
-                        ))}
-                      </select>
-                      {settings.announcement_channel_id &&
-                        !discordChannels.some((ch) => ch.id === settings.announcement_channel_id) && (
-                          <p className="text-xs text-amber-300 flex items-center gap-1.5 mt-1">
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            {t("adminSettings.channelInaccessibleNotice")}
-                          </p>
-                        )}
-                    </>
-                  ) : (
-                    <input
-                      id="announcement_channel_id"
-                      type="text"
-                      name="announcement_channel_id"
-                      value={settings.announcement_channel_id}
-                      onChange={handleChange}
-                      placeholder={t("adminSettings.channelIdPlaceholder")}
-                      className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white"
-                    />
-                  )}
-                </div>
-
-                <div className="flex flex-col gap-2 md:col-span-2">
-                  <label htmlFor="registration_channel_id" className="text-sm font-medium text-slate-400">{t("adminSettings.registrationChannel")}</label>
-                  {discordChannels.length > 0 ? (
-                    <>
-                      <select
-                        id="registration_channel_id"
-                        name="registration_channel_id"
-                        value={settings.registration_channel_id}
-                        onChange={handleChange}
-                        className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white focus:border-blue-500 focus:outline-none"
-                      >
-                        <option value="">{t("adminSettings.selectRegistrationChannel")}</option>
-                        {settings.registration_channel_id &&
-                          !discordChannels.some((ch) => ch.id === settings.registration_channel_id) && (
-                            <option value={settings.registration_channel_id} disabled className="text-amber-400 bg-slate-800">
-                              {t("adminSettings.channelInaccessibleOption")} (#{settings.registration_channel_id})
-                            </option>
-                          )}
-                        {discordChannels.map((ch) => (
-                          <option key={ch.id} value={ch.id}>#{ch.name}</option>
-                        ))}
-                      </select>
-                      {settings.registration_channel_id &&
-                        !discordChannels.some((ch) => ch.id === settings.registration_channel_id) && (
-                          <p className="text-xs text-amber-300 flex items-center gap-1.5 mt-1">
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            {t("adminSettings.channelInaccessibleNotice")}
-                          </p>
-                        )}
-                    </>
-                  ) : (
-                    <input
-                      id="registration_channel_id"
-                      type="text"
-                      name="registration_channel_id"
-                      value={settings.registration_channel_id}
-                      onChange={handleChange}
-                      placeholder={t("adminSettings.channelIdPlaceholder")}
-                      className="w-full bg-slate-900 border border-slate-600 rounded-lg p-3 text-white"
-                    />
-                  )}
-                </div>
-              </div>
-            </div>
+            <ServerDiscordFields
+              settings={settings}
+              roles={discordRoles}
+              channels={discordChannels}
+              onChange={handleChange}
+            />
 
             <div className="space-y-4 pt-4">
               <div className="border-b border-slate-700 pb-2">
