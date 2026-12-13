@@ -39,3 +39,4 @@ supabase/.temp/
 # Configuration IA propre à une machine (non partageable)
 .antigravitycli/
 .claude/settings.local.json
+graphify-out/

@@ -93,6 +93,32 @@ Permet de transformer une idée brute en spécification "Agent-Ready" après un 
 
 ---
 
+## 🐝 Orchestration `/swarm`, Ownership & Agents Dédiés
+
+Pour les audits multi-pistes et les chantiers parallélisables (ex : triage de backlog, features touchant bot + web + tests), le dépôt définit des agents dédiés sous `.agents/agents/` et des règles d'ownership strictes :
+
+### Agents personnalisés (`.agents/agents/`)
+* **`@verifier`** (`.agents/agents/verifier.md`) : Reviewer **read-only** obligatoire en fin de `/swarm`. Vérifie chaque `chemin:ligne` (1-based), relance les commandes de preuve (`make test` / `make lint` / `check-i18n.mjs` / `make db-test-rls` / `make db-types-check`) et répond uniquement `[accepted]` ou `[rejected]` (`AUD-VER-*`). **À lancer sur un modèle différent des workers** pour éviter les angles morts partagés.
+* **`@spec-challenger`** (`.agents/agents/spec-challenger.md`) : Reviewer adversarial **stateless** (*pattern Elephant-Goldfish*). À invoquer dans un contexte vierge pour challenger une RFC (`docs/rfc/`) ou un plan Phase 2 avant implémentation (`AUD-SPEC-*`).
+
+### Réglage Orchestrator recommandé
+* **Planification & coordination** : `Orchestrator` (Gemini 4 Neon `High` planifie et arbitre, workers `Hydrogen` exécutent en parallèle). Réserver `xhigh` aux bugs coriaces ou audits d'architecture profonds.
+
+### Ownership des pistes `/swarm`
+* **`apps/bot/`** → piste `@bot` (services, routes Express, commandes Discord, tests Vitest bot).
+* **`apps/web/`** → piste `@web` (pages Next.js 16, composants React 19, hooks, locales web).
+* **`packages/shared/`** → **zone partagée verrouillée** : un seul worker à la fois (ou le `@coordinator`), avec rebuild immédiat obligatoire (`npm run build --workspace=@hub/shared`) avant que `@bot`/`@web` ne consomment les types.
+* **`supabase/migrations/` & `supabase/tests/`** → **zone sensible protégée** : aucune modification sans mandat explicite du `@coordinator` + contrôle `@verifier` / `security-auditor`.
+* **`docs/EDGE_CASES.md` & `docs/KNOWN_ISSUES.md`** → mis à jour en clôture par le `@coordinator` (ou une piste dédiée) pour éviter les conflits d'édition concurrents.
+
+### Critères de clôture (« Done means ») d'un worker `/swarm`
+* Les commandes de vérification du périmètre passent sans erreur (`make test`, `make lint`, `check-i18n.mjs` si texte visible).
+* Chaque constat dans un rapport comporte un `chemin/relatif:ligne` (1-based) ; tout élément non exécuté est explicitement marqué `non mesuré`.
+* Rapport adressé à `@verifier` en **15 lignes max** (fichiers touchés, commandes lancées, écarts résiduels).
+* **Interdictions absolues** : ne jamais toucher `.env*`, éditer hors de son ownership, pousser, déployer ou exécuter `git commit` automatiquement.
+
+---
+
 ## 🛠️ Commandes Makefile & Scripts Essentiels (Sans Watch)
 
 Le projet utilise un `Makefile` pour orchestrer les tâches monorepo. **Toujours exécuter les commandes sans mode interactif/watch.**
@@ -134,7 +160,7 @@ make build-shared
 npm run build --workspace=@hub/shared
 ```
 
-### 4. Environnement Local & Docker
+### 4. Environnement Local, Docker & Graphe de Codebase (Graphify)
 ```bash
 make supabase-start   # Démarre la stack Supabase locale (Docker)
 make supabase-stop    # Arrête la stack Supabase locale
@@ -142,6 +168,7 @@ make db-init          # Applique les migrations SQL sur la base locale
 make dev              # Démarre Next.js et le Bot Discord en arrière-plan
 make dev-logs         # Affiche les logs en direct des conteneurs
 make dev-stop         # Arrête les conteneurs de dev
+make graph-update     # Met à jour le graphe AST local Graphify (graphify-out/, non versionné)
 ```
 
 ---

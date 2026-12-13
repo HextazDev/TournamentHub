@@ -1,4 +1,4 @@
-.PHONY: install dev dev-bot dev-bot-start bot-start dev-bot-stop bot-stop dev-web dev-web-start web-start dev-web-stop web-stop dev-stop dev-build dev-logs supabase-start supabase-stop db-init db-test-rls db-types db-types-check db-push env-init init build-shared lint test build help
+.PHONY: install dev dev-bot dev-bot-start bot-start dev-bot-stop bot-stop dev-web dev-web-start web-start dev-web-stop web-stop dev-stop dev-build dev-logs supabase-start supabase-stop db-init db-test-rls db-types db-types-check db-push env-init init build-shared lint test build graph-update help
 
 help:
 	@echo "Commandes disponibles :"
@@ -24,6 +24,7 @@ help:
 	@echo "  make test           - Compile @hub/shared puis exécute les tests unitaires (Vitest, sans watch)"
 	@echo "  make lint           - Compile @hub/shared, valide les types et lint le code du web"
 	@echo "  make build          - Compile @hub/shared, le bot et le projet web"
+	@echo "  make graph-update   - Régénère le graphe de connaissances AST Graphify (graphify-out/)"
 
 init: install supabase-start env-init db-init
 	@echo "🎉 Environnement de développement initialisé avec succès !"
@@ -158,3 +159,7 @@ build: build-shared
 	cd apps/bot && npm run build
 	@echo "🛠️ Compilation de apps/web..."
 	cd apps/web && npm run build
+
+graph-update:
+	@echo "🕸️ Mise à jour du graphe Graphify..."
+	graphify update .

@@ -1,6 +1,6 @@
 ---
 name: issue-ritual
-version: "2.1.0"
+version: "2.2.0"
 description: Rituel d'exécution obligatoire pour Claude Code et Antigravity lors de la résolution de toute issue sur TournamentHub. Comprend le cadrage Git initial, la présentation d'un plan d'implémentation à valider avant de coder, le TDD strict avec Verify RED, la couverture des cas limites via docs/EDGE_CASES.md, la checklist de sécurité multi-tenant, la loi d'airain anti-bandaids, la discipline anti-legacy et anti-monolithe (budget de taille de fichiers, routeurs fins), les règles React 19, la vérification des traductions FR/EN (i18n-auditor), le protocole Evidence Before Claims du Makefile, et un bilan final sans commit automatique.
 allowed-tools: "Read Write Edit Grep Glob Bash(git status:*) Bash(git diff:*) Bash(git log:*) Bash(git branch:*) Bash(git checkout:*) Bash(gh issue view:*) Bash(gh issue list:*) Bash(gh pr view:*) Bash(make:*) Bash(npm run build:*) Bash(npx vitest:*) Bash(npx tsc:*) Bash(node .agents/skills/i18n-auditor/scripts/check-i18n.mjs:*) Bash(rg:*)"
 metadata:
@@ -104,6 +104,11 @@ L'agent doit produire un bilan clair structuré comme suit :
 8. **🧪 Stratégie de tests & TDD** : Tests Vitest prévus (`apps/bot/src/__tests__/...`), **un test par cas limite annoncé** au point 5, et les tests de refus (`403` cross-guild, entrée invalide) pour le point 7.
 9. **❓ Questions / Arbitrages éventuels** (si ambiguïté subsistante).
 10. **Demande explicite** : *"Ce plan te convient-il ? Dois-je commencer l'implémentation ?"*
+
+### 2.1 — Passe Adversariale Stateless (*Pattern Elephant-Goldfish*)
+* **Quand la déclencher** : recommandée (et fortement conseillée avant validation) dès que le ticket est de taille **M / L / XL**, introduit une RFC (`docs/rfc/`), modifie `supabase/migrations/` (schéma/RLS/RPC) ou `packages/shared/`, ou touche un invariant sensible (multi-tenant, brackets/BYE, concurrence scores).
+* **Protocole** : soumettre le brouillon du plan Phase 2 à **`@spec-challenger`** (`.agents/agents/spec-challenger.md`) dans un **contexte vierge** (sans l'historique de la discussion).
+* **Traitement** : corriger tout point 🔴 **BLOQUANT** (`AUD-SPEC-*`) avant de présenter le plan à l'utilisateur, et remonter les points 🟡 **ARBITRAGE** dans la section 9 du récapitulatif Phase 2. L'humain reste seul décisionnaire avant la Phase 3.
 
 ---
 
